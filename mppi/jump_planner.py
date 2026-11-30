@@ -274,6 +274,11 @@ class FrictionEstimator:
   towards the ratio seen on slipping feet, and never drops below the largest
   ratio seen on gripping ones. Friction is only observable when the robot
   pushes near the limit, so a low friction can go unnoticed until it slips.
+
+  A foot counts as slipping above 0.5 m/s. Feet that grip still move at touch-
+  down and while they roll, with forces inside the cone: at 0.15 m/s these read
+  as slips, and on the run-up the estimate settled at 0.47 for a true 1.0 and
+  0.41 for 0.6. At 0.5 m/s it reads 0.86, 0.57 and, for a true 0.3, 0.30.
   """
 
   def __init__(
@@ -281,7 +286,7 @@ class FrictionEstimator:
     num_envs: int,
     prior: float = 1.0,
     rate: float = 0.3,
-    slip_speed: float = 0.15,
+    slip_speed: float = 0.5,
     min_normal: float = 20.0,
     device: str = "cpu",
   ):
@@ -291,12 +296,27 @@ class FrictionEstimator:
     self.min_normal = min_normal
     self.friction = torch.full((num_envs,), prior, device=device)
 
-  def update(self, force_w: torch.Tensor, foot_vel_w: torch.Tensor) -> torch.Tensor:
-    """force_w, foot_vel_w: (B, feet, 3) contact force and foot velocity."""
-    normal = force_w[..., 2].abs()
+  def update(
+    self,
+    force_w: torch.Tensor,
+    foot_vel_w: torch.Tensor,
+    normal_w: torch.Tensor | None = None,
+  ) -> torch.Tensor:
+    """force_w, foot_vel_w: (B, feet, 3) contact force and foot velocity.
+
+    normal_w: (B, feet, 3) contact normals. Without them the ground is taken to
+    be level, and a foot pressed against a wall reads as a huge grip.
+    """
+    if normal_w is None:
+      normal_w = torch.zeros_like(force_w)
+      normal_w[..., 2] = 1.0
+    n = normal_w / normal_w.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+    f_n = (force_w * n).sum(-1, keepdim=True)
+    v_n = (foot_vel_w * n).sum(-1, keepdim=True)
+    normal = f_n.squeeze(-1).abs()
     loaded = normal > self.min_normal
-    ratio = force_w[..., :2].norm(dim=-1) / normal.clamp(min=1e-6)
-    slipping = loaded & (foot_vel_w[..., :2].norm(dim=-1) > self.slip_speed)
+    ratio = (force_w - f_n * n).norm(dim=-1) / normal.clamp(min=1e-6)
+    slipping = loaded & ((foot_vel_w - v_n * n).norm(dim=-1) > self.slip_speed)
     gripping = loaded & ~slipping
     slip_ratio = (ratio * slipping).sum(dim=-1) / slipping.sum(dim=-1).clamp(min=1)
     any_slip = slipping.any(dim=-1)

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import mediapy as media
@@ -34,6 +34,7 @@ from mjlab.tasks.box_jump.course import (
   DEMO_COURSE,
   DEMO_FRICTION_RANGE,
   DEMO_GRAVITY_RANGE,
+  BoxJumpCourseCfg,
   box_jump_terrain,
 )
 from mjlab.tasks.box_jump.mdp import JumpCommand, JumpCommandCfg, JumpPhase
@@ -72,6 +73,7 @@ from mppi.viz import (
 TASK_ID = "Mjlab-BoxJump-Unitree-Go1-History"
 MODES = ("nominal", "online", "oracle")
 FEET = ("FR", "FL", "RR", "RL")
+FEET_NORMALS = "feet_contact_normals"
 LINE_COLOR: Rgba = (1.0, 0.85, 0.25, 0.9)
 AIM_COLOR: Rgba = (0.30, 1.00, 0.85, 1.0)
 REF_COLOR: Rgba = (0.75, 0.55, 1.00, 0.9)
@@ -80,32 +82,75 @@ CAMERA = (4.5, -18.0, 55.0)
 PHASE_NAMES = {int(p): p.name.lower() for p in JumpPhase}
 
 
+def course_of(args: argparse.Namespace) -> BoxJumpCourseCfg:
+  """The demo course, with the gap (`args.gap`) and the landing box's sideways
+  offset (`args.pad_offset`) if given."""
+  course = DEMO_COURSE
+  gap = getattr(args, "gap", None)
+  if gap is not None:
+    course = replace(course, gap_range=(gap, gap))
+  offset = getattr(args, "pad_offset", None)
+  if offset is not None:
+    course = replace(course, pad_offset_y=offset)
+  return course
+
+
 def make_env(args: argparse.Namespace) -> ManagerBasedRlEnv:
+  course = course_of(args)
   cfg = load_env_cfg(args.task, play=True)
   cfg.scene.num_envs = args.num_envs
-  cfg.scene.terrain = box_jump_terrain(DEMO_COURSE)
+  cfg.scene.terrain = box_jump_terrain(course)
+  # Every evaluation starts on the centre line, facing the gap, whatever spread
+  # of starts the policy trained with.
+  cfg.events["reset_base"].params["pose_range"] = {"y": (-0.1, 0.1), "yaw": (-0.1, 0.1)}
+  # A coarser physics step (same policy step), e.g. for a planner's copies.
+  physics_dt = getattr(args, "physics_dt", None)
+  if physics_dt is not None:
+    step_dt = cfg.sim.mujoco.timestep * cfg.decimation
+    cfg.sim.mujoco.timestep = physics_dt
+    cfg.decimation = round(step_dt / physics_dt)
   jump = cfg.commands["jump"]
   assert isinstance(jump, JumpCommandCfg)
-  jump.course = DEMO_COURSE
+  jump.course = course
+  if getattr(args, "vz_range", None) is not None:
+    jump.vz_range = tuple(args.vz_range)
   jump.coach = False
-  # Every physics step's foot forces, for the gravity estimate.
+  # Every physics step's foot forces, for the gravity estimate, and each foot's
+  # strongest contact with its normal, for the friction estimate: a foot pressed
+  # against a box's side is pushed along that side's normal, not gripping.
+  normals = None
   for sensor in cfg.scene.sensors or ():
     if sensor.name == "feet_ground_contact":
       assert isinstance(sensor, ContactSensorCfg)
       sensor.history_length = cfg.decimation
+      normals = replace(
+        sensor,
+        name=FEET_NORMALS,
+        fields=("found", "force", "normal", "tangent"),
+        reduce="maxforce",
+        global_frame=True,
+        track_air_time=False,
+        history_length=0,
+      )
+  assert normals is not None
+  cfg.scene.sensors = (*(cfg.scene.sensors or ()), normals)
   # Evaluate the nominal robot: drop the robust variants' extra randomization
   # (mass, gains, motor strength, pushes); the estimators assume nominal mass.
   cfg.events = {k: v for k, v in cfg.events.items() if not k.startswith("dr_")}
   # Fallen robots stay where they fell; outcomes are recorded here instead.
   cfg.terminations = {}
-  onset = DEMO_COURSE.layout(0.0).edge - args.change_before
+  onset = course.layout(0.0).edge - args.change_before
+  # Constant physics: the episode runs at the new gravity and friction from the
+  # start; otherwise it starts nominal and changes once at the line.
+  constant = getattr(args, "constant_physics", False)
+  start_g = tuple(args.gravity) if constant else (NOMINAL_GRAVITY, NOMINAL_GRAVITY)
   cfg.events["physics_change"].params.update(
-    start_gravity_range=(NOMINAL_GRAVITY, NOMINAL_GRAVITY),
-    start_friction_range=(1.0, 1.0),
+    start_gravity_range=start_g,
+    start_friction_range=tuple(args.friction) if constant else (1.0, 1.0),
     gravity_range=tuple(args.gravity),
     friction_range=tuple(args.friction),
     onset_x=(onset, onset),
-    prob=args.change_prob,
+    prob=0.0 if constant else args.change_prob,
   )
   # A chase camera, behind and to the left of the robot, that sees the course
   # ahead and so the planned jump from the start.
@@ -120,6 +165,7 @@ def make_env(args: argparse.Namespace) -> ManagerBasedRlEnv:
     # Every robot runs on the same course: draw robot 0 alone, not overlapping
     # neighbours.
     max_extra_envs=0,
+    env_idx=getattr(args, "video_robot", 0),
   )
   return ManagerBasedRlEnv(
     cfg=cfg, device=args.device, render_mode="rgb_array" if args.video else None
@@ -187,6 +233,8 @@ def run_mode(
   assert isinstance(change, PhysicsChange)
   feet_sensor = env.scene["feet_ground_contact"]
   assert isinstance(feet_sensor, ContactSensor)
+  normals = env.scene[FEET_NORMALS]
+  assert isinstance(normals, ContactSensor)
   foot_sites = robot.find_sites(FEET, preserve_order=True)[0]
   mass = float(env.sim.mj_model.body_mass[robot.indexing.body_ids.cpu()].sum())
   # Gravity from the whole robot's momentum (default), or from the trunk's
@@ -370,7 +418,9 @@ def run_mode(
           dim=-1,
         )
       )
-      friction_est.update(force, robot.data.site_lin_vel_w[:, foot_sites])
+      contact, normal = normals.data.force, normals.data.normal
+      assert contact is not None and normal is not None
+      friction_est.update(contact, robot.data.site_lin_vel_w[:, foot_sites], normal)
       gravity, friction = estimates()
 
       # Re-plan every robot that has not been triggered yet.

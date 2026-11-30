@@ -5,10 +5,10 @@
 | # | Milestone (from [plan.md](plan.md)) | Status | Notes |
 |---|---|---|---|
 | 1 | Baseline: train Go1 velocity tracking | Done | The flat-terrain run from 2026-11-10 tracks velocity commands. It is an undamaged policy without history, so it is a reference point, not row 1 of the experiments table. |
-| 2 | Damage injection | Started | Mid-episode motor faults for training (`mdp.motor_fault`, 2026-11-24). No calf cut yet. |
-| 3 | Meta-RL policy | Started | Preliminary P1, P2 and a fault-score policy, 3,000 iterations each (2026-11-24). |
-| 4 | Planner | Started | MPPI, the planar model and its least-squares fit exist and run on the undamaged policy in two demos (2026-11-11). The online residual model exists, is tested on made-up data, and runs in the race loop against a steady pull on the trunk (2026-11-20). Still missing: a safe default for its features, and a path task with damage. |
-| 5 | Evaluation and demo | Started | The main demo is now the box jump ([ideas.md](ideas.md), entry 6.3). Its scene is built (2026-11-24); there is no jump skill yet. |
+| 2 | Damage injection | Started, on hold | Mid-episode motor faults for the walking task (`mdp.motor_fault`, 2026-11-24). No calf cut. On hold until the box jump is stable under gravity and friction alone; then motor faults join the box jump. |
+| 3 | Meta-RL policy | Done for the box jump | Jump policies: no history, history, robust (2026-11-25) and agile, which also follows sideways and turning commands (2026-11-26); the agile one retrained on 2026-11-29 to run on four legs (6.15). For leg damage: preliminary P1, P2 and a fault-score policy, 3,000 iterations each (2026-11-24). |
+| 4 | Planner | Done for the box jump | MPPI with simulator rollouts and online gravity and friction estimates ([ideas.md](ideas.md), 6.13). About 1 s of compute per re-plan, so the simulated robot waits for it: not real time. The walking task's planar MPPI and residual model are from 2026-11-11 to 11-20. |
+| 5 | Evaluation and demo | In progress | Constant gravity and friction unlike nominal ([ideas.md](ideas.md), 6.14), four-legged agile policy, gravity 7 to 12 × friction 0.3 to 1.0: online estimates match the true values to 2% in gravity. Fixed values fail clearly at gravity 7, friction 0.3 (44% against 97% online and true); video `logs/mppi/sim_mppi_constant_g7_rows.mp4`. At gravity 11 to 12 on friction 0.6 and above every mode lands 45 to 90%: the policy's limit. |
 
 Still to set: the deadline and checkpoint dates.
 
@@ -23,6 +23,30 @@ Still to set: the deadline and checkpoint dates.
 - **Running tests on the training PC:** its shell puts ROS on Python's path, and pytest then fails before it starts. Run tests as `env -u PYTHONPATH uv run pytest mppi/tests`. `make check` needs no such change.
 
 ## Log
+
+### 2026-11-29
+
+- **Demo setting (cpw):** gravity and friction stay constant through the run but differ from nominal; no mid-run change. `sim_mppi` now runs that by default (`--constant-physics`). Results and video in [ideas.md](ideas.md), 6.14: with the three-legged policy (see below), online and true values reached 100% and 97% at gravity 12, friction 0.3; fixed 69%.
+- **Friction estimate fixed:** it measured force ratios in world axes, so a hind foot hitting the landing box's side face read as friction 3.4 after landing. It now uses the contact normal (6.14).
+- **System figure redrawn** for MPPI with simulator rollouts (`box_jump_system_figure.*`).
+- **Three-legged gait found (cpw):** the robust and agile jump policies kept a hind leg up on the run-up ([ideas.md](ideas.md), 6.15; measured with `mppi/gait_stats.py`). A feet-air-time fine-tune and the posture term alone both failed. Fixed with Isaac Lab's Spot air-time variance penalty (weight −10, run-up only) plus the posture term, trained from scratch for 10,000 iterations: every foot in contact 22 to 31% of the time, 23 to 43 N.
+- **Sweep over gravity 7 to 12 and friction 0.3 to 1.0** with the four-legged policy (6.14, table there). Fixed values fail clearly only at gravity 7, friction 0.3: 44%, against 97% online and true. At gravity 11 to 12 on friction 0.6 and 1.0 all modes land 45 to 90%, with about 15 points of run-to-run noise. Video `logs/mppi/sim_mppi_constant_g7_rows.mp4`.
+- **Friction estimate fixed again:** slip threshold 0.15 to 0.5 m/s. Gripping feet move faster than 0.15 m/s at touch-down, which pulled the estimate down to 0.43 for a true 1.0; now 0.86 (6.14).
+- **Next, in order:** decide with cpw whether the high-gravity cases need a stronger policy (more training, or a gravity curriculum) or a smaller gap; then motor faults on the box jump.
+
+### 2026-11-28
+
+- **MPPI with simulator rollouts made standard** at cpw's request: no repeated rollouts under perturbed physics, no mean-plus-spread cost, no elite set, no uniform samples. Only MPPI's own parameters were tuned: λ 3, 256 samples, 2 s horizon, noise ×1 ([ideas.md](ideas.md), 6.13). Faster (1 s against 2 s per re-plan) and better (88 / 100 / 100% against 47 / 75 / 72%).
+- **A case where fixed values fail, with the change mid-run:** gravity 12, friction 0.3, gap 0.6 m, box 0.5 m to the side: 72 / 91 / 94%. Online trails true because the gravity estimate has not settled when the change comes 1 m before the edge.
+
+### 2026-11-26 to 11-27
+
+- **Landing box off to the side** and an **agile jump policy** that follows sideways and turning commands ([ideas.md](ideas.md), 6.12). The first run coupled turning to sideways steps; a stronger yaw reward fixed it.
+- **First MPPI with simulator rollouts** (`mppi/sim_mppi.py`): plans the run-up speed, steering, take-off time and vz by rolling the policy out in copies of the robot.
+
+### 2026-11-25
+
+Whole-robot gravity estimate, robust jump policies, the touch-down fix and two-run braking calibration: [ideas.md](ideas.md), entries 6.10 and 6.11. Committed in `0337e3726` and `b375bf7fd`.
 
 ### 2026-11-24
 

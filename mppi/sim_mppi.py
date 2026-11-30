@@ -1,0 +1,488 @@
+"""MPPI whose rollouts run in a simulator: the jump policy and the robot.
+
+The planner keeps batched copies of the course, one per sampled plan. Every
+re-plan it copies each robot's full state into its copies (joints, velocities,
+the policy's last action, the command's state), sets the copies' gravity and
+foot friction to its current belief, and runs the learned jump policy in every
+copy under a different command sequence: forward speed, sideways speed and turn
+rate at a few knots, plus when to take off and how hard. Each copy is scored
+by where the robot ends up and whether it fell. No model of the policy is
+fitted: the rollouts are the policy itself.
+
+The cost knows only geometry: the region the robot should come to rest in, and
+falling (the trunk dropping below where it started, or tipping over).
+
+  uv run python -m mppi.sim_mppi --checkpoint logs/rsl_rl/.../model_7999.pt
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import mediapy as media
+import numpy as np
+import torch
+
+from mjlab.envs import ManagerBasedRlEnv
+from mjlab.rl import RslRlVecEnvWrapper
+from mjlab.sensor import ContactSensor
+from mjlab.tasks.box_jump.mdp import JumpCommand, JumpPhase
+from mjlab.tasks.box_jump.mdp import physics_change as PhysicsChange
+from mjlab.viewer.debug_visualizer import DebugVisualizer
+from mppi.jump_planner import (
+  NOMINAL_GRAVITY,
+  CentroidalGravityEstimator,
+  FrictionEstimator,
+)
+from mppi.run_box_jump import (
+  FEET,
+  FEET_NORMALS,
+  LINE_COLOR,
+  course_of,
+  load_policy,
+  make_env,
+)
+from mppi.viz import PLAN_COLOR, TRAIL_COLOR, Hud, cost_colors, draw_polyline
+
+TASK_ID = "Mjlab-BoxJump-Unitree-Go1-Robust"
+MODES = ("nominal", "online", "oracle")
+GOAL_COLOR = (0.30, 1.00, 0.85, 0.35)
+
+
+@dataclass(kw_only=True)
+class SimMppiCfg:
+  num_samples: int = 256
+  """Sampled plans per robot per re-plan, one rollout each."""
+  lam: float = 3.0
+  """MPPI temperature, in cost units: weights are exp(-(S - S_min) / lam)."""
+  horizon: float = 2.0
+  """Seconds simulated ahead."""
+  num_knots: int = 5
+  """Knots of each planar command over the horizon, linearly interpolated."""
+  sigma: tuple[float, float, float] = (0.3, 0.15, 0.2)
+  """Noise on forward speed, sideways speed (m/s) and turn rate (rad/s)."""
+  sigma_trigger: float = 0.2
+  sigma_vz: float = 0.2
+  low: tuple[float, float, float] = (0.0, -0.8, -1.0)
+  high: tuple[float, float, float] = (4.0, 0.8, 1.0)
+  vz_range: tuple[float, float] = (0.5, 2.5)
+  goal_margin: float = 0.15
+  """The goal is the landing box shrunk by this much on every side, m."""
+  w_goal: float = 4.0
+  """Per metre from the goal, per second: get there as fast as possible."""
+  w_terminal: float = 5.0
+  """Per metre from the goal at the end of the horizon."""
+  w_fall: float = 200.0
+  """Per second after falling: far above any gain from speed."""
+  w_stop: float = 0.5
+  """Per (m/s)^2 of speed at the end of the horizon, inside the goal."""
+  physics_dt: float | None = None
+  """Physics step of the planner's copies, s; None keeps the task's (0.005)."""
+  w_smooth: float = 0.05
+  """Per (m/s)^2 of change between neighbouring knots."""
+
+
+class SimMppi:
+  """Plans each robot's command sequence by rolling the policy out in copies."""
+
+  def __init__(
+    self,
+    args: argparse.Namespace,
+    num_robots: int,
+    policy,
+    cfg: SimMppiCfg | None = None,
+  ) -> None:
+    self.cfg = cfg = cfg or SimMppiCfg()
+    self.n, self.k = num_robots, cfg.num_samples
+    plan_args = argparse.Namespace(**vars(args))
+    plan_args.num_envs = self.n * self.k
+    plan_args.change_prob = 0.0
+    plan_args.video = False
+    plan_args.vz_range = cfg.vz_range
+    plan_args.physics_dt = cfg.physics_dt
+    self.env = make_env(plan_args)
+    self.env.cfg.rewards = {}
+    self.vec = RslRlVecEnvWrapper(self.env)
+    self.policy = policy
+    cmd = self.env.command_manager.get_term("jump")
+    assert isinstance(cmd, JumpCommand)
+    self.cmd = cmd
+    change = self.env.event_manager.get_term_cfg("physics_change").func
+    assert isinstance(change, PhysicsChange)
+    self.physics = change
+    self.robot = self.env.scene["robot"]
+    self.dev = self.env.device
+    self.dt = self.env.step_dt
+    self.steps = round(cfg.horizon / self.dt)
+    self.knot_t = torch.linspace(0.0, cfg.horizon, cfg.num_knots, device=self.dev)
+    self.src = torch.arange(self.n, device=self.dev).repeat_interleave(self.k)
+    self.all = torch.arange(self.n * self.k, device=self.dev)
+    nk = cfg.num_knots
+    self.dim = 3 * nk + 2
+    self.low = torch.tensor(
+      [*[cfg.low[a] for a in range(3) for _ in range(nk)], 0.0, cfg.vz_range[0]],
+      device=self.dev,
+    )
+    self.high = torch.tensor(
+      [
+        *[cfg.high[a] for a in range(3) for _ in range(nk)],
+        cfg.horizon + 1.0,
+        cfg.vz_range[1],
+      ],
+      device=self.dev,
+    )
+    self.sigma = torch.tensor(
+      [
+        *[cfg.sigma[a] for a in range(3) for _ in range(nk)],
+        cfg.sigma_trigger,
+        cfg.sigma_vz,
+      ],
+      device=self.dev,
+    )
+    self.mean = torch.zeros(self.n, self.dim, device=self.dev)
+    self.mean[:, :nk] = 1.5
+    self.mean[:, 3 * nk] = cfg.horizon + 0.5  # No jump within the horizon yet.
+    self.mean[:, 3 * nk + 1] = 1.2
+    layout = course_of(args).layout(0.0)
+    m = cfg.goal_margin
+    self.goal = (
+      layout.pad_start + m,
+      layout.pad_end - m,
+      layout.pad_y - layout.pad_half_width + m,
+      layout.pad_y + layout.pad_half_width - m,
+    )
+    self.paths: torch.Tensor | None = None  # (N, K, H, 3) trunk positions.
+    self.costs: torch.Tensor | None = None  # (N, K).
+
+  # Commands of a plan.
+
+  def command_at(
+    self, u: torch.Tensor, tau: float | torch.Tensor
+  ) -> tuple[torch.Tensor, ...]:
+    """Forward speed, sideways speed, turn rate, take-off now?, vz at time
+    `tau` into plans `u` (..., D)."""
+    nk = self.cfg.num_knots
+    tau_t = torch.as_tensor(tau, device=self.dev, dtype=torch.float32)
+    f = (tau_t / self.cfg.horizon * (nk - 1)).clamp(0.0, nk - 1)
+    i0 = f.floor().long().clamp(max=nk - 2)
+    w = f - i0
+    out = []
+    for a in range(3):
+      knots = u[..., a * nk : (a + 1) * nk]
+      lo = knots.gather(-1, i0.expand(knots.shape[:-1])[..., None])[..., 0]
+      hi = knots.gather(-1, (i0 + 1).expand(knots.shape[:-1])[..., None])[..., 0]
+      out.append(lo + w * (hi - lo))
+    jump = tau_t >= u[..., 3 * nk]
+    return out[0], out[1], out[2], jump, u[..., 3 * nk + 1]
+
+  def shift(self, by: float) -> None:
+    """Move the plans `by` seconds on: re-sample knots later, hold the last."""
+    nk = self.cfg.num_knots
+    t = (self.knot_t + by).clamp(max=self.cfg.horizon)
+    f = t / self.cfg.horizon * (nk - 1)
+    i0 = f.floor().long().clamp(max=nk - 2)
+    w = f - i0
+    for a in range(3):
+      knots = self.mean[:, a * nk : (a + 1) * nk].clone()
+      self.mean[:, a * nk : (a + 1) * nk] = knots[:, i0] + w * (
+        knots[:, i0 + 1] - knots[:, i0]
+      )
+    self.mean[:, 3 * nk] -= by
+
+  # Rollouts.
+
+  def load(
+    self, real: ManagerBasedRlEnv, gravity: torch.Tensor, friction: torch.Tensor
+  ):
+    """Copy every robot's state into its copies, with the believed physics."""
+    pd, rd = self.env.sim.data, real.sim.data
+    for name in ("qpos", "qvel", "ctrl", "act", "qacc_warmstart"):
+      dst, src = getattr(pd, name, None), getattr(rd, name, None)
+      # Simulation data are Warp arrays behind a tensor-like proxy.
+      if dst is not None and src is not None and dst.numel() > 0:
+        dst[:] = src[self.src]
+    real_robot = real.scene["robot"]
+    self.robot.data.encoder_bias[:] = real_robot.data.encoder_bias[self.src]
+    am, ram = self.env.action_manager, real.action_manager
+    for name in ("_action", "_prev_action", "_prev_prev_action"):
+      getattr(am, name)[:] = getattr(ram, name)[self.src]
+    self.env.episode_length_buf[:] = real.episode_length_buf[self.src]
+    real_cmd = real.command_manager.get_term("jump")
+    assert isinstance(real_cmd, JumpCommand)
+    self.cmd.copy_state(real_cmd, self.src, self.all)
+    self.physics.gravity[:] = gravity[self.src]
+    self.physics.friction[:] = friction[self.src]
+    self.physics._write(self.all)  # noqa: SLF001
+    self.env.sim.forward()
+    self.env.sim.sense()
+
+  def rollout(self, u: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Cost (N, K) and trunk paths (N, K, H, 3) of plans `u` (N, K, D)."""
+    cfg, n, k = self.cfg, self.n, self.k
+    flat = u.reshape(n * k, self.dim)
+    obs = self.vec.get_observations()
+    x0, x1, y0, y1 = self.goal
+    fell = torch.zeros(n * k, dtype=torch.bool, device=self.dev)
+    cost = torch.zeros(n * k, device=self.dev)
+    paths = []
+    inf = torch.full((n * k,), torch.inf, device=self.dev)
+    dist = torch.zeros(n * k, device=self.dev)
+    for h in range(self.steps):
+      vx, vy, wz, jump, vz = self.command_at(flat, h * self.dt)
+      trigger = torch.where(jump, -inf, inf)
+      self.cmd.set_plan(vx, trigger, vz, vy=vy, wz=wz)
+      with torch.no_grad():
+        obs, *_ = self.vec.step(self.policy(obs))
+      pos = self.cmd.position()
+      fell |= (pos[:, 2] < -0.1) | (self.robot.data.projected_gravity_b[:, 2] > -0.5)
+      dx = (x0 - pos[:, 0]).clamp(min=0) + (pos[:, 0] - x1).clamp(min=0)
+      dy = (y0 - pos[:, 1]).clamp(min=0) + (pos[:, 1] - y1).clamp(min=0)
+      dist = (dx.square() + dy.square()).sqrt()
+      cost += self.dt * (cfg.w_goal * dist + cfg.w_fall * fell.float())
+      paths.append(pos.clone())
+    speed = self.robot.data.root_link_lin_vel_w[:, :2].square().sum(-1)
+    cost += cfg.w_terminal * dist + cfg.w_stop * (dist == 0).float() * speed
+    nk = cfg.num_knots
+    for a in range(3):
+      knots = flat[:, a * nk : (a + 1) * nk]
+      cost += cfg.w_smooth * knots.diff(dim=-1).square().sum(-1)
+    cost = cost.reshape(n, k)
+    paths = torch.stack(paths, 1).reshape(n, k, self.steps, 3)
+    return cost, paths
+
+  def plan(
+    self, real: ManagerBasedRlEnv, gravity: torch.Tensor, friction: torch.Tensor
+  ) -> None:
+    """One MPPI update of every robot's plan, from its current state."""
+    cfg, n, k = self.cfg, self.n, self.k
+    u = self.mean[:, None] + torch.randn(n, k, self.dim, device=self.dev) * self.sigma
+    u = torch.minimum(torch.maximum(u, self.low), self.high)
+    u[:, 0] = self.mean  # The current plan, unperturbed.
+    self.load(real, gravity, friction)
+    cost, paths = self.rollout(u)
+    cost = torch.nan_to_num(cost, nan=1e6, posinf=1e6)
+    weights = torch.softmax(-(cost - cost.min(1, keepdim=True).values) / cfg.lam, 1)
+    self.mean = (weights[..., None] * u).sum(1)
+    self.costs, self.paths = cost, paths
+
+
+def run_mode(mode, env, vec, policy, planner: SimMppi, args) -> dict[str, np.ndarray]:
+  torch.manual_seed(args.seed)
+  vec.reset()
+  obs = vec.get_observations()
+  n, dev, dt = env.num_envs, env.device, env.step_dt
+  shown = args.video_robot  # The robot the video follows.
+  robot = env.scene["robot"]
+  cmd = env.command_manager.get_term("jump")
+  assert isinstance(cmd, JumpCommand)
+  change = env.event_manager.get_term_cfg("physics_change").func
+  assert isinstance(change, PhysicsChange)
+  feet_sensor = env.scene["feet_ground_contact"]
+  normals = env.scene[FEET_NORMALS]
+  assert isinstance(normals, ContactSensor)
+  foot_sites = robot.find_sites(FEET, preserve_order=True)[0]
+  masses = torch.as_tensor(
+    env.sim.mj_model.body_mass[robot.indexing.body_ids.cpu()],
+    dtype=torch.float32,
+    device=dev,
+  )
+  gravity_est = CentroidalGravityEstimator(n, dt, float(masses.sum()), device=dev)
+  friction_est = FrictionEstimator(n, device=dev)
+  planner.mean[:] = 0.0
+  nk = planner.cfg.num_knots
+  planner.mean[:, :nk] = 1.5
+  planner.mean[:, 3 * nk] = planner.cfg.horizon + 0.5
+  planner.mean[:, 3 * nk + 1] = 1.2
+  plan_t = 0.0
+  fell = torch.zeros(n, dtype=torch.bool, device=dev)
+  # The planner's gravity and friction at each robot's last re-plan before
+  # take-off: what its jump was planned with.
+  g_takeoff = torch.full((n,), torch.nan, device=dev)
+  mu_takeoff = torch.full((n,), torch.nan, device=dev)
+  layout = course_of(args).layout(0.0)
+  origin = env.scene.env_origins[shown].cpu().numpy()
+  onset = layout.edge - args.change_before
+  trail: list[np.ndarray] = []
+  view: dict[str, np.ndarray | None] = {"samples": None, "costs": None, "path": None}
+
+  def draw(vis: DebugVisualizer) -> None:
+    if not args.constant_physics:
+      line = origin + np.array([onset, 0.0, 0.005])
+      half = np.array([0.03, layout.runup_half_width, 0.005])
+      vis.add_box(line, half, np.eye(3), LINE_COLOR)
+    x0, x1, y0, y1 = planner.goal
+    centre = origin + np.array([(x0 + x1) / 2, (y0 + y1) / 2, 0.004])
+    size = np.array([(x1 - x0) / 2, (y1 - y0) / 2, 0.004])
+    vis.add_box(centre, size, np.eye(3), GOAL_COLOR)
+    samples, costs = view["samples"], view["costs"]
+    if samples is not None and costs is not None:
+      colors = cost_colors(costs)
+      for i in np.argsort(costs)[::-1]:
+        r, g, b, a = (float(c) for c in colors[i])
+        draw_polyline(vis, origin + samples[i], 0.006, (r, g, b, a))
+    if view["path"] is not None:
+      draw_polyline(vis, origin + view["path"], 0.014, PLAN_COLOR)
+    if len(trail) > 1:
+      draw_polyline(vis, np.array(trail), 0.01, TRAIL_COLOR)
+
+  if args.video:
+    env.manager_visualizers["jump_overlay"] = type(
+      "Overlay", (), {"debug_vis": staticmethod(draw)}
+    )()
+  hud = Hud(
+    "Box jump, MPPI with simulator rollouts",
+    f"Gravity and friction: {mode}",
+    [
+      ("Sampled rollouts (light = low cost)", "ramp"),
+      ("Plan being followed", PLAN_COLOR),
+      ("Path driven", TRAIL_COLOR),
+    ]
+    + ([] if args.constant_physics else [("Gravity and friction change", LINE_COLOR)]),
+  )
+  plan_ms: list[float] = []
+  with contextlib.ExitStack() as stack:
+    video = None
+    if args.video:
+      out = args.out.with_name(f"{args.out.stem}_{mode}{args.out.suffix}")
+      out.parent.mkdir(parents=True, exist_ok=True)
+      video = stack.enter_context(
+        media.VideoWriter(out, shape=(720, 1280), fps=round(1.0 / dt))
+      )
+    for step in range(round(args.duration / dt)):
+      t = step * dt
+      history = feet_sensor.data.force_history
+      com_vel = (robot.data.body_com_lin_vel_w * masses[None, :, None]).sum(1)
+      gravity_est.update(history, com_vel / masses.sum())
+      contact, normal = normals.data.force, normals.data.normal
+      assert contact is not None and normal is not None
+      friction_est.update(contact, robot.data.site_lin_vel_w[:, foot_sites], normal)
+      if mode == "nominal":
+        g = torch.full((n,), NOMINAL_GRAVITY, device=dev)
+        mu = torch.ones(n, device=dev)
+      elif mode == "online":
+        g = gravity_est.gravity.clamp(3.0, 20.0)
+        mu = friction_est.friction.clamp(0.05, 2.0)
+      else:
+        g, mu = change.gravity.clone(), change.friction.clone()
+
+      running = cmd.phase == JumpPhase.RUN
+      if step % args.replan_every == 0 and bool(running.any()):
+        planner.shift(t - plan_t)
+        plan_t = t
+        start = time.perf_counter()
+        planner.plan(env, g, mu)
+        g_takeoff = torch.where(running, g, g_takeoff)
+        mu_takeoff = torch.where(running, mu, mu_takeoff)
+        torch.cuda.synchronize()
+        plan_ms.append(1000 * (time.perf_counter() - start))
+        if args.video and planner.paths is not None and planner.costs is not None:
+          pick = torch.randperm(planner.k)[: args.samples_shown]
+          view["samples"] = planner.paths[shown, pick].cpu().numpy()
+          view["costs"] = planner.costs[shown, pick].cpu().numpy()
+          view["path"] = planner.paths[shown, 0].cpu().numpy()
+      if not bool(running[shown]):
+        view["samples"] = view["costs"] = None
+      vx, vy, wz, jump, vz = planner.command_at(planner.mean, t - plan_t)
+      trigger = torch.where(jump, -torch.inf, torch.inf)
+      cmd.set_plan(vx, trigger, vz, vy=vy, wz=wz)
+      with torch.no_grad():
+        obs, *_ = vec.step(policy(obs))
+      fell |= cmd.position()[:, 2] < -0.1
+      trail.append(robot.data.root_link_pos_w[shown].cpu().numpy())
+      if video is not None:
+        readouts = [
+          ("Time", f"{t:4.1f} s"),
+          ("Phase", ("run", "takeoff", "flight", "landed")[int(cmd.phase[shown])]),
+          ("Speed", f"{robot.data.root_link_lin_vel_b[shown, 0]:4.2f} m/s"),
+          ("Command", f"vx {vx[shown]:.2f} vy {vy[shown]:+.2f} wz {wz[shown]:+.2f}"),
+          ("Gravity", f"{change.gravity[shown]:5.2f} (planner {g[shown]:5.2f})"),
+          ("Friction", f"{change.friction[shown]:4.2f} (planner {mu[shown]:4.2f})"),
+        ]
+        video.add_image(hud.draw(env.render(), readouts))  # type: ignore[arg-type]
+  success = (cmd.success & ~fell).cpu().numpy()
+  print(
+    f"[sim-mppi] {mode:8s} success {success.mean():6.1%}  fell"
+    f" {fell.float().mean():6.1%}  planning {np.median(plan_ms):6.0f} ms per re-plan"
+  )
+  return {
+    "success": success,
+    "fell": fell.cpu().numpy(),
+    "landed": (cmd.landing_x - cmd.course()[0]).cpu().numpy(),
+    "final": cmd.position().cpu().numpy(),
+    "g_takeoff": g_takeoff.cpu().numpy(),
+    "mu_takeoff": mu_takeoff.cpu().numpy(),
+  }
+
+
+def main() -> None:
+  p = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+  p.add_argument("--checkpoint", type=Path, required=True)
+  p.add_argument("--task", default=TASK_ID)
+  p.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
+  p.add_argument("--num-envs", type=int, default=8)
+  p.add_argument("--num-samples", type=int, default=256, help="Plans per robot.")
+  p.add_argument("--lam", type=float, default=3.0, help="MPPI temperature.")
+  p.add_argument(
+    "--noise-scale", type=float, default=1.0, help="Scales every sampling noise."
+  )
+  p.add_argument(
+    "--plan-physics-dt", type=float, default=None, help="Physics step of the copies."
+  )
+  p.add_argument("--horizon", type=float, default=2.0)
+  p.add_argument("--replan-every", type=int, default=5)
+  p.add_argument("--gravity", type=float, nargs=2, default=(7.0, 7.0))
+  p.add_argument("--friction", type=float, nargs=2, default=(0.5, 0.5))
+  p.add_argument(
+    "--constant-physics",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help="Run at the given gravity and friction from the start; with"
+    " --no-constant-physics they start nominal and change --change-before m"
+    " before the edge.",
+  )
+  p.add_argument("--change-before", type=float, default=1.0)
+  p.add_argument("--gap", type=float, default=None, help="Gap width, m (demo 0.5).")
+  p.add_argument(
+    "--pad-offset", type=float, default=None, help="Landing box sideways, m."
+  )
+  p.add_argument("--change-prob", type=float, default=1.0)
+  p.add_argument("--duration", type=float, default=5.0)
+  p.add_argument("--video", action="store_true", help="Record one robot.")
+  p.add_argument("--video-robot", type=int, default=0, help="Which robot to record.")
+  p.add_argument("--samples-shown", type=int, default=24)
+  p.add_argument("--out", type=Path, default=Path("logs/mppi/sim_mppi.mp4"))
+  p.add_argument("--save", type=Path, default=None)
+  p.add_argument("--device", default="cuda:0")
+  p.add_argument("--seed", type=int, default=0)
+  args = p.parse_args()
+
+  cfg = SimMppiCfg(
+    num_samples=args.num_samples,
+    lam=args.lam,
+    sigma=tuple(args.noise_scale * x for x in SimMppiCfg.sigma),
+    sigma_trigger=args.noise_scale * SimMppiCfg.sigma_trigger,
+    sigma_vz=args.noise_scale * SimMppiCfg.sigma_vz,
+    horizon=args.horizon,
+    physics_dt=args.plan_physics_dt,
+  )
+  args.vz_range = cfg.vz_range
+  env = make_env(args)
+  vec, policy = load_policy(env, args)
+  planner = SimMppi(args, args.num_envs, policy, cfg)
+  results = {m: run_mode(m, env, vec, policy, planner, args) for m in args.modes}
+  if args.save:
+    flat: dict[str, Any] = {
+      f"{m}_{k}": v for m, r in results.items() for k, v in r.items()
+    }
+    np.savez(args.save, **flat)
+  env.close()
+  planner.env.close()
+
+
+if __name__ == "__main__":
+  main()

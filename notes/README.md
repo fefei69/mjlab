@@ -16,6 +16,7 @@ A shared notebook for the RL & OC project: a simulated Unitree Go1 that keeps wa
 | [proposal.tex](proposal.tex) | The two-page course proposal, in LaTeX | The proposal is revised |
 | [references.bib](references.bib) | BibTeX entries for the proposal | A reference is added |
 | [system_figure.tex](system_figure.tex) | The system figure drawn in LaTeX (TikZ), for the proposal, the report and slides. [system_figure_standalone.tex](system_figure_standalone.tex) compiles it to a PDF of its own. | The system changes |
+| [box_jump_system_figure.tex](box_jump_system_figure.tex) | The box-jump demo's system figure in TikZ: MPPI with simulator rollouts, jump policy, gravity and friction estimators. [box_jump_system_figure_standalone.tex](box_jump_system_figure_standalone.tex) compiles it; [box_jump_system_figure.pdf](box_jump_system_figure.pdf) and [.png](box_jump_system_figure.png) are the compiled figure. | The box-jump system changes |
 
 ## How we use it
 

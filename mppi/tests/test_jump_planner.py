@@ -77,7 +77,7 @@ def test_friction_estimate_follows_slips_and_respects_grip():
   force[..., 2] = 50.0
   force[..., 0] = 20.0  # Tangential to normal: 0.4.
   vel = torch.zeros(2, 4, 3)
-  vel[0, :, 0] = 0.5  # Robot 0's feet slide; robot 1's grip.
+  vel[0, :, 0] = 1.0  # Robot 0's feet slide; robot 1's grip.
   for _ in range(30):
     est.update(force, vel)
   assert abs(est.friction[0].item() - 0.4) < 0.01
@@ -85,6 +85,20 @@ def test_friction_estimate_follows_slips_and_respects_grip():
   force[1, :, 0] = 60.0  # Gripping at 1.2: friction is at least that.
   est.update(force, vel)
   assert abs(est.friction[1].item() - 1.2) < 1e-5
+
+
+def test_friction_estimate_measures_in_the_contact_frame():
+  est = FrictionEstimator(1, prior=0.3)
+  # A foot pressed against a box's side face: the push is horizontal, along
+  # the face's normal, so it is a normal force, not a grip.
+  force = torch.tensor([[[240.0, 0.0, 30.0]]])
+  normal = torch.tensor([[[-1.0, 0.0, 0.0]]])
+  vel = torch.zeros(1, 1, 3)
+  est.update(force, vel, normal)
+  assert abs(est.friction[0].item() - 0.3) < 1e-6
+  # Taken as level ground, the same push reads as friction of at least 8.
+  est.update(force, vel)
+  assert est.friction[0].item() > 7.9
 
 
 def test_centroidal_gravity_follows_a_change_within_a_few_steps():

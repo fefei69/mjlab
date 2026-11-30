@@ -45,6 +45,8 @@ class CourseLayout:
   pad_end: float
   runup_half_width: float
   pad_half_width: float
+  pad_y: float
+  """Sideways offset of the landing box's centre from the run-up's centre line."""
   height: float
   """Height of both box tops above the ground."""
 
@@ -59,6 +61,8 @@ class BoxJumpCourseCfg(SubTerrainCfg):
   gap_range: tuple[float, float] = (0.5, 0.5)
   pad_length_range: tuple[float, float] = (1.0, 1.0)
   pad_width: float = 1.0
+  pad_offset_y: float = 0.0
+  """Sideways offset of the landing box from the run-up's centre line, m."""
   start_offset: float = 0.5
   """Spawn point's distance from the back end of the long box."""
   margin: float = 1.0
@@ -72,7 +76,8 @@ class BoxJumpCourseCfg(SubTerrainCfg):
       + max(self.gap_range)
       + max(self.pad_length_range)
     )
-    width = max(self.runup_width, self.pad_width) + 2 * self.margin
+    width = max(self.runup_width, self.pad_width + 2 * abs(self.pad_offset_y))
+    width += 2 * self.margin
     return (length, width)
 
   def layout(self, difficulty: float) -> CourseLayout:
@@ -85,6 +90,7 @@ class BoxJumpCourseCfg(SubTerrainCfg):
       pad_end=edge + gap + pad_length,
       runup_half_width=self.runup_width / 2,
       pad_half_width=self.pad_width / 2,
+      pad_y=self.pad_offset_y,
       height=self.height,
     )
 
@@ -96,18 +102,20 @@ class BoxJumpCourseCfg(SubTerrainCfg):
     layout = self.layout(difficulty)
     spawn = np.array([self.margin + self.start_offset, self.size[1] / 2, self.height])
 
-    def box(start: float, end: float, half_width: float) -> mujoco.MjsGeom:
-      """A box from the ground up to the course height, x from spawn."""
+    def box(
+      start: float, end: float, half_width: float, y: float = 0.0
+    ) -> mujoco.MjsGeom:
+      """A box from the ground up to the course height, x and y from spawn."""
       return body.add_geom(
         type=mujoco.mjtGeom.mjGEOM_BOX,
         size=((end - start) / 2, half_width, self.height / 2),
-        pos=(spawn[0] + (start + end) / 2, spawn[1], self.height / 2),
+        pos=(spawn[0] + (start + end) / 2, spawn[1] + y, self.height / 2),
       )
 
     ground = make_plane(body, self.size, 0.0, center_zero=False)[0]
     ground.material = _floor_material(spec)  # A checker, so speed is visible.
     runup = box(-self.start_offset, layout.edge, layout.runup_half_width)
-    pad = box(layout.pad_start, layout.pad_end, layout.pad_half_width)
+    pad = box(layout.pad_start, layout.pad_end, layout.pad_half_width, layout.pad_y)
     geometries = [
       TerrainGeometry(geom=ground),
       TerrainGeometry(geom=runup, color=_RUNUP_COLOR),

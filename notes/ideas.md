@@ -1114,3 +1114,99 @@ cpw asked for much more domain randomization to prevent failures like the histor
 - **Run:** fine-tuned the stop-penalty policy for 2,000 more iterations, weight 150 (`2026-11-25_05-41-14_brake150/model_11997.pt`). The reward rose only from 0.41 to 0.43 per episode.
 - **Result: worse.** Hard case 85.9 / 91.2% (online / true), against 95.5 / 92.8%. In calibration 9.1% of jumps did not stop on the box, against 1.4%. Take-off vz tracking fell to R^2 0.38.
 - **The median stop got shorter** (0.13 m) but the tail did not. The stop-penalty fine-tune stays the final history policy.
+
+### 6.12 Steering: a landing box off to the side, and an agile policy
+
+**Status:** `done` · 2026-11-26
+
+A planner that only picks the run-up speed and the take-off has little to do once gravity and friction are known. To give MPPI a real planning problem, the landing box can now sit off the run-up's centre line, so the robot has to steer on the way.
+
+- **Course:** `BoxJumpCourseCfg.pad_offset_y` moves the landing box sideways (`--pad-offset` in the planners); success checks the shifted box.
+- **Command:** `JumpCommand.set_plan` takes an optional sideways speed and turn rate. Without them, the coach steers back to the centre line as before.
+- **Task `Mjlab-BoxJump-Unitree-Go1-Agile`** (robust variant plus):
+  - a 2 m wide run-up, starts up to ±0.6 m off the centre line and ±0.4 rad askew;
+  - random sideways (±0.5 m/s) and turning (±0.6 rad/s) commands added to the coach's steering, each held 0.5 to 1.5 s; limits 0.8 m/s and 1.0 rad/s;
+  - run-up speed 1.5 to 3.5 m/s, take-off vz 0.5 to 2.5 m/s.
+- **First run** (3,000 iterations from the robust policy, `2026-11-26_14-50-17_agile/model_10998.pt`): it followed sideways commands but turned at about 0.6 rad/s whenever it was told to step sideways, lost top speed, and failed a 0.8 m gap.
+- **Fix:** a stronger yaw-tracking reward for this task (weight 1.5 against 0.5, std 0.35 against 0.5), 5,000 more iterations: `2026-11-26_21-08-44_agile_yaw/model_15997.pt`, the policy used from here on. In training, 98.6% of episodes jumped and 93.5% ended on the box.
+- **Limits:** a 1.0 rad/s turn command gives about 0.68 rad/s, and top speed is about 2.8 m/s against 3.45 for the robust policy. Neither has mattered so far: with true values the planner succeeds in 97 to 100% of the steering cases in 6.13 and 6.14.
+
+### 6.13 MPPI with simulator rollouts
+
+**Status:** `done` · 2026-11-28
+
+`mppi/sim_mppi.py`. The planner scores each sampled plan by running it in a copy of the robot in MuJoCo Warp, driven by the jump policy itself. No model of the policy is fitted, so no calibration run is needed, and steering comes for free.
+
+- **Plan:** 17 numbers per robot. Forward speed, sideways speed and turn rate at 5 knots over a 2 s horizon (linear in between), the take-off time, and the take-off vz.
+- **Every re-plan (every 0.1 s of simulated time):**
+  1. copy each robot's full state into its copies: joints, velocities, the policy's last actions, the command's phase and timers;
+  2. set the copies' gravity and foot friction to the current belief: nominal, online estimates, or true values;
+  3. roll every sampled plan out for 2 s through the policy, in one batched environment of robots × samples worlds.
+- **Cost, geometry only:** distance of the trunk from the goal region (the landing box shrunk by 0.15 m) per second and at the end, 200 per second after a fall, speed left at the end inside the goal, and a small smoothness term on the knots.
+- **Update, standard MPPI:** Gaussian noise around the mean plan, clipped to the command limits; sample 0 is the mean itself. Weights softmax(-(S - S_min) / λ), new mean = weighted sum of the samples, shifted forward in time before the next re-plan.
+- **A first version was not standard** and was replaced at cpw's request: it rolled each plan out several times under perturbed physics, scored mean plus standard deviation, kept the best 10%, and mixed in uniform samples. On the steering case below it reached 47 / 75 / 72% (fixed / online / true, 32 robots) at about 2 s per re-plan; the standard version reaches 88 / 100 / 100% at about 1 s.
+
+**Tuning: MPPI's own parameters only, one at a time** (gap 0.8 m, landing box 0.5 m to the side, gravity 7 and friction 0.3 changing 1.0 m before the edge, true values, 8 robots × 2 seeds; success). λ, horizon and noise were tried at the earlier, larger sample count (about 1.9 s per re-plan), then the sample count at λ 3:
+
+| Parameter | Values tried (success) | Chosen |
+|---|---|---|
+| Temperature λ | 0.3 (63%), 1 (69%), 3 (100%), 10 (0%), 30 (0%) | 3 |
+| Samples per robot | 256 (100%, 1.0 s), 512 (94%, 1.3 s), 2,048 (100%, 3.4 s) | 256 |
+| Horizon | 1.5 s (75%), 2.0 s (100%), 2.5 s (94%) | 2.0 s |
+| Noise scale | ×0.5 (0%), ×1 (100%), ×2 (81%) | ×1 |
+
+- With λ 10 or more the weights are nearly uniform, so the new mean is close to the plain average of the samples; 75 to 100% of robots fell. With half the noise, 75 to 100% fell too.
+- Re-plan times are for 8 robots on the RTX 5080. 32 robots take about 2 s.
+
+**Harder cases with a sudden change 1.0 m before the edge** (gap 0.6 m, side 0.5 m, gravity 12, friction 0.3, 32 robots): fixed 72%, online 91%, true 94%. Video: `logs/mppi/sim_mppi_g12_rows.mp4`. Lower gravity did not make the fixed planner fail with this planner and policy: at gravity 7 it succeeded in 100% with gaps of 0.9 and 1.0 m and with the box 0.7 m to the side (8 robots each); higher gravity did. The gap between online and true values comes from the estimate: 31% of robots planned their take-off with gravity more than 10% off, because the change leaves well under a second to the take-off.
+
+### 6.14 Constant physics, unlike nominal: the demo setting from 2026-11-29
+
+**Status:** `done` · 2026-11-29
+
+cpw clarified the setting: gravity and friction do not need to change mid-run. The robot is deployed in an environment whose gravity and friction differ from the nominal ones and stay the same from start to end. The fixed planner keeps assuming the nominal values; the online one estimates them on the run-up.
+
+- **`--constant-physics`** (default in `sim_mppi`; `--no-constant-physics` restores the mid-run change): the episode starts at the given gravity and friction.
+- **Sweep with the four-legged agile policy** (6.15; `2026-11-29_18-02-31_var10`). Gap 0.6 m, landing box 0.5 m to the side, 32 robots per cell; success with fixed / online / true values. Online uses the friction estimator with the 0.5 m/s slip threshold (below). Friction 0.3 is below the training range (0.35 to 1.2).
+
+  | Friction \ gravity | 7 | 8.5 | 9.81 | 11 | 12 |
+  |---|---|---|---|---|---|
+  | 0.3 | 44 / **97** / 97 | 97 / 100 / 94 | 91 / 100 / 94 | 97 / 97 / 97 | 75 / 88 / 81 |
+  | 0.6 | 100 / 100 / 100 | 100 / 100 / 100 | 100 / 100 / 100 | 97 / 94 / 81 | 50 / 91 / 59 |
+  | 1.0 | 100 / 100 / 100 | 100 / 100 / 100 | 97 / 97 / 100 | 78 / 94 / 88 | 50 / 50 / 44 |
+
+- **Estimates at take-off:** gravity within 2.1% of the true value on every robot; friction median 0.30, 0.59 and 0.77 to 0.86 for true 0.3, 0.6 and 1.0. Friction is a lower bound until a foot slips, so on high-friction ground some robots still read 0.5 to 0.6; it matters little there.
+- **Where fixed values fail and online does not: low gravity on low friction.** At gravity 7 and friction 0.3 the fixed planner, assuming 9.81 and 1.0, jumps too hard and the robot flies or slides past the far end of the box (final x 7.1 to 8.4 m; a success stops near 6.35 m): 44%, against 97% online and with true values.
+- **High gravity, friction 0.6 and above: at the policy's limit.** At gravity 11 and 12 even true values fail 12 to 56%: the robots jump short and end hanging on the box's near edge. Here online and true differ by up to 32 points either way (91 against 59%, gravity 12, friction 0.6), more than the estimates differ. Repeating two cells with another seed: gravity 12, friction 0.6 gave 56 / 75 / 66% (first run 50 / 91 / 59%), friction 1.0 gave 63 / 53 / 53% (50 / 50 / 44%). So these cells sit at 45 to 90% in every mode, with run-to-run noise of about 15 points, and no mode is reliably ahead.
+- **Video:** `logs/mppi/sim_mppi_constant_g7_rows.mp4` (gravity 7, friction 0.3). Fixed values: the robot lands on the box and slides off its far end; online and true values: it stops on the box. One robot (robot 0, seed 2) in every row; each row is the first recording, not chosen (the online row was recorded again after the slip-threshold fix, also on the first try).
+- **Earlier results with the three-legged agile-yaw policy** (4 seeds × 8 robots): gravity 12, friction 0.3: 69 / 100 / 97%; gravity 7, friction 0.3, gap 0.8 m: 91 / 100 / 100%; video `logs/mppi/sim_mppi_constant_g12_rows.mp4`. Its partial sweep on this course (friction 0.3, and 0.5 at gravity 7 to 9.81) reached 100% in every mode except fixed at gravity 11 (97%) and 12 (72%), and true at 12 (97%): fixed values did not fail at gravity 7 with that policy.
+
+**Friction estimate fixed: measured in the contact frame** (2026-11-29). In the video the online friction estimate jumped to 2.0, its upper clamp, right after landing.
+
+- **Cause:** the hind feet hit the landing box's vertical face. The face pushes them horizontally, so in world axes the ratio of horizontal to vertical force was about 3.4, and the feet were not sliding, so the estimator took it as proof that friction is at least 3.4.
+- **Fix:** `FrictionEstimator.update` takes the contact normals and splits force and foot velocity into normal and tangential parts. The planners read the normals from a second contact sensor (`feet_contact_normals`: each foot's strongest contact, in world axes). Without normals it assumes level ground, as before. A unit test checks a foot pressed against a wall.
+- **Effect:** after landing the estimate stays at the true 0.3. Before take-off nothing changes, and the planner stops re-planning at take-off, so earlier results are unaffected.
+
+**Friction estimate fixed: slip threshold 0.5 m/s** (2026-11-29). In the sweep the estimate at take-off had a median of 0.41 for a true 0.6 and 0.43 for 1.0.
+
+- **Cause:** a foot counted as slipping when it moved faster than 0.15 m/s under load, and the estimate moved towards the force ratio of slipping feet. Feet that grip still move that fast at touch-down and while the foot sphere rolls, with forces well inside the friction cone, so the estimate was pulled down. On the run-up loaded feet move at 0.24 m/s on average even at friction 1.0.
+- **Fix:** slip threshold 0.5 m/s. Measured on the run-up (32 robots, 2.5 m/s, no planner), median estimates go from 0.29 / 0.41 / 0.47 to 0.30 / 0.57 / 0.86 for true 0.3 / 0.6 / 1.0. Using the contact point's velocity instead of the foot centre's helped at 0.15 m/s (0.66 for 1.0) but made no difference at 0.5 m/s, so it was left out.
+
+### 6.15 The robust and agile policies ran on three legs
+
+**Status:** `fixed` · 2026-11-29
+
+cpw noticed in the videos that the right hind leg looked lame. Measured over 64 robots running at 2 m/s on the run-up (`mppi/gait_stats.py`: share of time in contact, load and touch-downs per foot):
+
+| Policy | Foot that never touches down |
+|---|---|
+| No history and history, 2026-11-24 (3,000 iterations) | none; all four step |
+| Robust, no history, 2026-11-25 (8,000 iterations) | right hind: 0% contact, 0 N, thigh held at 1.9 rad against 1.5 on the left |
+| Robust, history, 2026-11-25 | left hind |
+| Agile and agile-yaw, fine-tuned from the robust one | right hind, inherited |
+
+- **Cause:** the box-jump rewards have no gait term at all: no pose, air time, clearance or slip terms. Short runs still stepped with four legs; longer training with more randomization settled into a three-legged run, and nothing penalized it. Every result in 6.11 to 6.14 so far is from three-legged policies.
+- **First try, failed:** fine-tuning the agile-yaw policy for 3,000 iterations with mjlab's `feet_air_time` reward (0.5 per foot while its swing lasts 0.05 to 0.5 s). It ran on a diagonal pair instead: the right hind still never landed (0.14 taps per second, 0.2 N), and the left front only tapped to restart its air time.
+- **Second try, failed:** mjlab's Go1 velocity-task posture term (`variable_posture`, weight 1, the same tolerances) in the agile task, training from scratch for 10,000 iterations (`2026-11-29_16-34-53_pose`). At 3,000 iterations all four feet stepped, but the loads were already uneven: 48 to 51 N on the front right and hind left, 15 to 18 N on the other two. At 10,000 the right hind was up again: 1% contact, 0.9 N, 0.3 touch-downs per second; the left front 6% and 7 N. The pose term cannot see it, since the leg is held in its default pose, just never put down.
+- **Fix:** Isaac Lab's Spot gait penalty, the variance across the four feet of their air and contact times (capped at 0.5 s), on the run-up only (`air_time_variance` in `box_jump/mdp/jump_terms.py`), with the pose term kept. A phase still under way counts with its length so far; otherwise a leg held up for good would be judged by its last, stale, swing. It reads 0.054 on the 10,000-iteration pose policy and 0.010 on its 3,000-iteration checkpoint. Two weights trained from scratch side by side; at 3,000 iterations −10 was even (25 to 28% contact, 31 to 41 N on every foot) and −30 less so (22 to 47 N), so −30 was stopped.
+- **Result** (`2026-11-29_18-02-31_var10`, 10,000 iterations, now the agile policy): on the run-up every foot is in contact 22 to 31% of the time, carries 23 to 43 N and touches down 6.0 to 6.6 times per second; at 6,000 iterations it was 24 to 45 N, so it did not drift back to three legs. In training it jumps 99% of the time and lands on the box 93%, as the three-legged agile-yaw policy did.

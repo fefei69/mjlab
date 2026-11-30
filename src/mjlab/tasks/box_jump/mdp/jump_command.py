@@ -72,6 +72,12 @@ class JumpCommand(CommandTerm):
     self._first_air_vel = torch.zeros(n, 3, device=device)
     self.plan_trigger_x = torch.full((n,), torch.inf, device=device)
     self.plan_vz = torch.zeros(n, device=device)
+    self._planar_noise = torch.zeros(n, 2, device=device)
+    self._planar_timer = torch.zeros(n, device=device)
+    self.plan_vy = torch.full((n,), torch.nan, device=device)
+    self.plan_wz = torch.full((n,), torch.nan, device=device)
+    """A planner's sideways speed and turn rate; NaN keeps the steering back to
+    the course's centre line and heading."""
     self._foot_sites = self.robot.find_sites(cfg.foot_sites, preserve_order=True)[0]
 
     # The course of every terrain row, relative to its spawn point.
@@ -83,6 +89,7 @@ class JumpCommand(CommandTerm):
     self._pad_start = torch.tensor([lay.pad_start for lay in layouts], device=device)
     self._pad_end = torch.tensor([lay.pad_end for lay in layouts], device=device)
     self._pad_half_width = layouts[0].pad_half_width
+    self._pad_y = layouts[0].pad_y
 
     for name in ("jumped", "takeoff_vz_error", "on_pad"):
       self.metrics[name] = torch.zeros(n, device=device)
@@ -115,13 +122,36 @@ class JumpCommand(CommandTerm):
     trigger_x: torch.Tensor,
     vz: torch.Tensor,
     env_ids: torch.Tensor | None = None,
+    vy: torch.Tensor | None = None,
+    wz: torch.Tensor | None = None,
   ) -> None:
     """The planner's run-up speed, trigger point (along +x from the spawn point)
-    and take-off speed. Takes effect while the robot is still running."""
+    and take-off speed, and optionally its sideways speed and turn rate. The
+    run-up speed and the trigger take effect while the robot is still running."""
     ids = slice(None) if env_ids is None else env_ids
     self.run_speed[ids] = run_speed
     self.plan_trigger_x[ids] = trigger_x
     self.plan_vz[ids] = vz
+    if vy is not None:
+      self.plan_vy[ids] = vy
+    if wz is not None:
+      self.plan_wz[ids] = wz
+
+  def copy_state(
+    self, src: JumpCommand, src_ids: torch.Tensor, dst_ids: torch.Tensor
+  ) -> None:
+    """Copy the per-environment state of `src`'s environments `src_ids` into
+    this term's environments `dst_ids`, e.g. into a planner's copies."""
+    for name, value in vars(self).items():
+      other = getattr(src, name, None)
+      if (
+        isinstance(value, torch.Tensor)
+        and isinstance(other, torch.Tensor)
+        and value.dim() > 0
+        and value.shape[0] == self.num_envs
+        and other.shape[0] == src.num_envs
+      ):
+        value[dst_ids] = other[src_ids]
 
   def on_pad(self) -> torch.Tensor:
     """Trunk above the landing box and not below its top."""
@@ -130,7 +160,7 @@ class JumpCommand(CommandTerm):
     return (
       (pos[:, 0] > pad_start)
       & (pos[:, 0] < pad_end)
-      & (pos[:, 1].abs() < self._pad_half_width)
+      & ((pos[:, 1] - self._pad_y).abs() < self._pad_half_width)
       & (pos[:, 2] > 0.1)
     )
 
@@ -174,6 +204,10 @@ class JumpCommand(CommandTerm):
       self.run_speed[env_ids] = 0.0
       self.plan_trigger_x[env_ids] = torch.inf
       self.plan_vz[env_ids] = 0.0
+      self.plan_vy[env_ids] = torch.nan
+      self.plan_wz[env_ids] = torch.nan
+    self._planar_noise[env_ids] = 0.0
+    self._planar_timer[env_ids] = 0.0
     self.takeoff_cmd[env_ids] = 0.0
     self.takeoff_vel[env_ids] = 0.0
     self._airborne[env_ids] = 0
@@ -260,6 +294,17 @@ class JumpCommand(CommandTerm):
     self.landed_steps = torch.where(landed, self.landed_steps + 1, 0)
     self.success[:] = (self.phase == JumpPhase.LANDED) & self.on_pad()
 
+    if cfg.coach and max(cfg.planar_noise) > 0.0:
+      self._planar_timer -= self._env.step_dt
+      due = self._planar_timer <= 0.0
+      if due.any():
+        k = int(due.sum())
+        lo, hi = cfg.planar_noise_time
+        self._planar_timer[due] = lo + (hi - lo) * torch.rand(k, device=self.device)
+        size = torch.tensor(cfg.planar_noise, device=self.device)
+        draw = (2 * torch.rand(k, 2, device=self.device) - 1) * size
+        self._planar_noise[due] = draw
+
     # The command for each phase.
     t = self._env.episode_length_buf.float() * self._env.step_dt
     run = torch.minimum(self.run_speed, cfg.run_accel * t)
@@ -269,8 +314,19 @@ class JumpCommand(CommandTerm):
     vx = torch.where(landed, 0.0, vx)
     heading = self.robot.data.heading_w
     self.cmd[:, 0] = vx
-    self.cmd[:, 1] = (-cfg.steer_lateral * pos[:, 1]).clamp(-0.4, 0.4)
-    self.cmd[:, 2] = (-cfg.steer_yaw * heading).clamp(-0.6, 0.6)
+    # The coach steers back to the centre line and heading; in training it can
+    # add random sideways and turning commands, held for a random time, so the
+    # policy learns to follow them.
+    noise = self._planar_noise * (self.phase == JumpPhase.RUN).float()[:, None]
+    vy = (-cfg.steer_lateral * pos[:, 1] + noise[:, 0]).clamp(
+      -cfg.vy_limit, cfg.vy_limit
+    )
+    wz = (-cfg.steer_yaw * heading + noise[:, 1]).clamp(-cfg.wz_limit, cfg.wz_limit)
+    if not cfg.coach:
+      vy = torch.where(self.plan_vy.isnan(), vy, self.plan_vy)
+      wz = torch.where(self.plan_wz.isnan(), wz, self.plan_wz)
+    self.cmd[:, 1] = vy
+    self.cmd[:, 2] = wz
     self.cmd[:, 3] = torch.where(jumping, self.takeoff_cmd[:, 1], 0.0)
 
 
@@ -303,6 +359,15 @@ class JumpCommandCfg(CommandTermCfg):
   """False: a planner sets the plan through `JumpCommand.set_plan`."""
   steer_lateral: float = 1.0
   steer_yaw: float = 1.5
+  vy_limit: float = 0.4
+  """Largest sideways command, m/s."""
+  wz_limit: float = 0.6
+  """Largest turn-rate command, rad/s."""
+  planar_noise: tuple[float, float] = (0.0, 0.0)
+  """Largest random sideways (m/s) and turn-rate (rad/s) commands the coach adds
+  on the run-up."""
+  planar_noise_time: tuple[float, float] = (0.5, 1.5)
+  """How long each random sideways and turning command is held, s."""
   physics_event: str | None = "physics_change"
   """Event whose `gravity` the coach uses. Nominal gravity without one."""
   contact_sensor: str = "feet_ground_contact"

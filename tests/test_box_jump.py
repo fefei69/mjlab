@@ -67,6 +67,25 @@ def test_course_matches_its_layout():
   assert course.layout(1.0).pad_start - course.layout(1.0).edge == pytest.approx(0.7)
 
 
+def test_landing_box_can_sit_off_the_centre_line():
+  course = BoxJumpCourseCfg(pad_offset_y=0.5)
+  terrain = box_jump_terrain(course, num_rows=1)
+  assert terrain.terrain_generator is not None
+  generator = TerrainGenerator(terrain.terrain_generator)
+  spec = mujoco.MjSpec()
+  generator.compile(spec)
+  model = spec.compile()
+  on_ground = abs(model.geom_pos[:, 2] - course.height / 2) < 1e-6
+  tall = abs(model.geom_size[:, 2] - course.height / 2) < 1e-6
+  ys = sorted(float(p[1]) for p in model.geom_pos[on_ground & tall])
+  origin_y = float(generator.terrain_origins[0, 0][1])
+  # The run-up box on the spawn's centre line, the landing box 0.5 m to the side.
+  assert ys == pytest.approx([origin_y, origin_y + 0.5])
+  assert course.layout(0.0).pad_y == 0.5
+  # The tile is wide enough for the shifted box and its margin.
+  assert course.size[1] >= course.pad_width + 2 * 0.5 + 2 * course.margin
+
+
 def test_gravity_can_differ_per_world(device):
   entity_cfg = EntityCfg(spec_fn=lambda: mujoco.MjSpec.from_string(_FREE_BOX))
   scene = Scene(

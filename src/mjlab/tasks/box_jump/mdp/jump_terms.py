@@ -20,6 +20,7 @@ if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
 
 __all__ = [
+  "air_time_variance",
   "base_height",
   "course_ahead",
   "fell_off_course",
@@ -144,6 +145,26 @@ def landing_brake(
   now = cmd.robot.data.root_link_lin_vel_w[:, 0]
   shed = ((start - now) / start).clamp(0.0, 1.0)
   return (cmd.landed_steps == delay_steps).float() * shed
+
+
+def air_time_variance(
+  env: ManagerBasedRlEnv,
+  sensor_name: str = "feet_ground_contact",
+  max_time: float = 0.5,
+  command_name: str = "jump",
+) -> torch.Tensor:
+  """On the run-up: variance across the feet of their air and contact times.
+
+  Isaac Lab's Spot penalty, which keeps the legs stepping alike. A phase still
+  under way counts with its length so far, so a leg held up for good is seen
+  too, not only through its last, stale, swing.
+  """
+  cmd = _command(env, command_name)
+  data = env.scene[sensor_name].data
+  air = torch.maximum(data.last_air_time, data.current_air_time)
+  contact = torch.maximum(data.last_contact_time, data.current_contact_time)
+  cost = air.clamp(max=max_time).var(dim=1) + contact.clamp(max=max_time).var(dim=1)
+  return (cmd.phase == JumpPhase.RUN).float() * cost
 
 
 # Terminations.

@@ -32,3 +32,10 @@ register_mjlab_task(
   ),
   rl_cfg=unitree_go1_ppo_runner_cfg(experiment_name="go1_box_jump_history_robust"),
 )
+
+register_mjlab_task(
+  task_id="Mjlab-BoxJump-Unitree-Go1-Agile",
+  env_cfg=unitree_go1_box_jump_env_cfg(robust=True, agile=True),
+  play_env_cfg=unitree_go1_box_jump_env_cfg(play=True, robust=True, agile=True),
+  rl_cfg=unitree_go1_ppo_runner_cfg(experiment_name="go1_box_jump_agile"),
+)

@@ -63,7 +63,10 @@ ROBUST_PHYSICS_PARAMS = {
 
 
 def unitree_go1_box_jump_env_cfg(
-  play: bool = False, history_length: int = 0, robust: bool = False
+  play: bool = False,
+  history_length: int = 0,
+  robust: bool = False,
+  agile: bool = False,
 ) -> ManagerBasedRlEnvCfg:
   """Go1 runs along the long box and jumps onto the small one on command.
 
@@ -265,6 +268,51 @@ def unitree_go1_box_jump_env_cfg(
           "z": (-0.1, 0.1),
           "yaw": (-0.3, 0.3),
         }
+      },
+    )
+
+  if agile:
+    # For a planner that commands sideways and turning too: start off the centre
+    # line and askew on a wider run-up, with random sideways and turning commands
+    # on top of the coach's steering, and faster run-ups and higher jumps.
+    course = replace(TRAIN_COURSE, runup_width=2.0)
+    cfg.scene.terrain = box_jump_terrain(course, num_rows=TRAIN_ROWS)
+    cfg.scene.terrain.max_init_terrain_level = 0
+    jump = cfg.commands["jump"]
+    assert isinstance(jump, jump_mdp.JumpCommandCfg)
+    jump.course = course
+    jump.vy_limit, jump.wz_limit = 0.8, 1.0
+    jump.planar_noise = (0.5, 0.6)
+    jump.run_speed = (1.5, 3.5)
+    jump.vz_range = (0.5, 2.5)
+    cfg.events["reset_base"].params["pose_range"] = {
+      "y": (-0.6, 0.6),
+      "yaw": (-0.4, 0.4),
+    }
+    # Turning must follow its own command: with the default weak yaw term, the
+    # policy turned at 0.6 rad/s whenever it was told to step sideways.
+    yaw = cfg.rewards["track_yaw_rate"]
+    yaw.weight = 1.5
+    yaw.params["std"] = 0.35
+    # Without any gait term, long training ended in a three-legged run with one
+    # hind leg tucked up. A feet-air-time reward, fine-tuned onto that policy, was
+    # gamed with brief taps; holding the default pose alone, from scratch, still
+    # ended with a hind leg held up (in its default pose). So the legs must also
+    # step alike, and hold the pose of mjlab's Go1 velocity task.
+    cfg.rewards["air_time_variance"] = RewardTermCfg(
+      func=jump_mdp.air_time_variance, weight=-10.0
+    )
+    cfg.rewards["pose"] = RewardTermCfg(
+      func=mdp.variable_posture,
+      weight=1.0,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
+        "command_name": "jump",
+        "std_standing": {r".*_(hip|thigh)_joint": 0.05, r".*_calf_joint": 0.1},
+        "std_walking": {r".*_(hip|thigh)_joint": 0.3, r".*_calf_joint": 0.6},
+        "std_running": {r".*_(hip|thigh)_joint": 0.3, r".*_calf_joint": 0.6},
+        "walking_threshold": 0.05,
+        "running_threshold": 1.5,
       },
     )
 
