@@ -52,6 +52,7 @@ from mppi.viz import PLAN_COLOR, TRAIL_COLOR, Hud, cost_colors, draw_polyline
 TASK_ID = "Mjlab-BoxJump-Unitree-Go1-Robust"
 MODES = ("nominal", "online", "oracle")
 GOAL_COLOR = (0.30, 1.00, 0.85, 0.35)
+MAX_SAMPLE_SEGMENTS = 6000  # Drawn segments of sampled paths per frame.
 
 
 @dataclass(kw_only=True)
@@ -270,6 +271,15 @@ class SimMppi:
     self.mean = (weights[..., None] * u).sum(1)
     self.costs, self.paths = cost, paths
 
+  def predict(
+    self, real: ManagerBasedRlEnv, gravity: torch.Tensor, friction: torch.Tensor
+  ) -> torch.Tensor:
+    """Trunk paths (N, H, 3) of the current plans, rolled out from now. Sample 0
+    of the last update is the plan from before it, not the one now followed."""
+    self.load(real, gravity, friction)
+    u = self.mean[:, None].expand(-1, self.k, -1).contiguous()
+    return self.rollout(u)[1][:, 0]
+
 
 def run_mode(mode, env, vec, policy, planner: SimMppi, args) -> dict[str, np.ndarray]:
   torch.manual_seed(args.seed)
@@ -322,11 +332,16 @@ def run_mode(mode, env, vec, policy, planner: SimMppi, args) -> dict[str, np.nda
     samples, costs = view["samples"], view["costs"]
     if samples is not None and costs is not None:
       colors = cost_colors(costs)
+      # When many are shown, coarser paths (the renderer holds 10,000 geoms) and
+      # fainter ones, so that the plan being followed shows through.
+      stride = -(-samples.shape[0] * samples.shape[1] // MAX_SAMPLE_SEGMENTS)
+      fade = min(1.0, (24 / samples.shape[0]) ** 0.5)
       for i in np.argsort(costs)[::-1]:
         r, g, b, a = (float(c) for c in colors[i])
-        draw_polyline(vis, origin + samples[i], 0.006, (r, g, b, a))
+        path = np.concatenate([samples[i, ::stride], samples[i, -1:]])
+        draw_polyline(vis, origin + path, 0.006 * fade**0.5, (r, g, b, a * fade))
     if view["path"] is not None:
-      draw_polyline(vis, origin + view["path"], 0.014, PLAN_COLOR)
+      draw_polyline(vis, origin + view["path"], 0.022, PLAN_COLOR)
     if len(trail) > 1:
       draw_polyline(vis, np.array(trail), 0.01, TRAIL_COLOR)
 
@@ -384,7 +399,7 @@ def run_mode(mode, env, vec, policy, planner: SimMppi, args) -> dict[str, np.nda
           pick = torch.randperm(planner.k)[: args.samples_shown]
           view["samples"] = planner.paths[shown, pick].cpu().numpy()
           view["costs"] = planner.costs[shown, pick].cpu().numpy()
-          view["path"] = planner.paths[shown, 0].cpu().numpy()
+          view["path"] = planner.predict(env, g, mu)[shown].cpu().numpy()
       if not bool(running[shown]):
         view["samples"] = view["costs"] = None
       vx, vy, wz, jump, vz = planner.command_at(planner.mean, t - plan_t)
@@ -454,7 +469,7 @@ def main() -> None:
   p.add_argument("--duration", type=float, default=5.0)
   p.add_argument("--video", action="store_true", help="Record one robot.")
   p.add_argument("--video-robot", type=int, default=0, help="Which robot to record.")
-  p.add_argument("--samples-shown", type=int, default=24)
+  p.add_argument("--samples-shown", type=int, default=256)
   p.add_argument("--out", type=Path, default=Path("logs/mppi/sim_mppi.mp4"))
   p.add_argument("--save", type=Path, default=None)
   p.add_argument("--device", default="cuda:0")

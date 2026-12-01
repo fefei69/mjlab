@@ -8,7 +8,7 @@
 | 2 | Damage injection | Started, on hold | Mid-episode motor faults for the walking task (`mdp.motor_fault`, 2026-11-24). No calf cut. On hold until the box jump is stable under gravity and friction alone; then motor faults join the box jump. |
 | 3 | Meta-RL policy | Done for the box jump | Jump policies: no history, history, robust (2026-11-25) and agile, which also follows sideways and turning commands (2026-11-26); the agile one retrained on 2026-11-29 to run on four legs (6.15). For leg damage: preliminary P1, P2 and a fault-score policy, 3,000 iterations each (2026-11-24). |
 | 4 | Planner | Done for the box jump | MPPI with simulator rollouts and online gravity and friction estimates ([ideas.md](ideas.md), 6.13). About 1 s of compute per re-plan, so the simulated robot waits for it: not real time. The walking task's planar MPPI and residual model are from 2026-11-11 to 11-20. |
-| 5 | Evaluation and demo | In progress | Constant gravity and friction unlike nominal ([ideas.md](ideas.md), 6.14), four-legged agile policy, gravity 7 to 12 × friction 0.3 to 1.0: online estimates match the true values to 2% in gravity. Fixed values fail clearly at gravity 7, friction 0.3 (44% against 97% online and true); video `logs/mppi/sim_mppi_constant_g7_rows.mp4`. At gravity 11 to 12 on friction 0.6 and above every mode lands 45 to 90%: the policy's limit. |
+| 5 | Evaluation and demo | In progress | Constant gravity and friction unlike nominal ([ideas.md](ideas.md), 6.14), four-legged agile policy. Gap 0.5 m, box 0.5 m to the side, 64 robots: gravity 7, friction 0.3: fixed / online / true 56 / 92 / 97%; gravity 12, friction 1.0: 77 / 94 / 95%. Videos `logs/mppi/sim_mppi_constant_g7_rows.mp4` (gap 0.6) and `sim_mppi_constant_g12_gap05_rows.mp4`. At gap 0.6 the policy cannot reliably make the jump at gravity 11 to 12. |
 
 Still to set: the deadline and checkpoint dates.
 
@@ -24,6 +24,13 @@ Still to set: the deadline and checkpoint dates.
 
 ## Log
 
+### 2026-11-30
+
+- **Gap 0.5 m for the demo** (cpw agreed to try it): at gap 0.6 even true values failed up to 56% at gravity 11 to 12, so nothing could be compared there. At 0.5 true values reach 94 to 100% in every cell tried, and fixed values fail on both sides: gravity 7, friction 0.3: 56 / 92 / 97%; gravity 12, friction 1.0: 77 / 94 / 95% (fixed / online / true, two seeds × 32 robots; [ideas.md](ideas.md), 6.14). Video for gravity 12: `logs/mppi/sim_mppi_constant_g12_gap05_rows.mp4`.
+- **Videos re-recorded** (`sim_mppi_constant_g7_rows.mp4`, `sim_mppi_constant_g12_gap05_rows.mp4`): rows labelled Baseline (nominal), Ours (online estimates), Oracle (true physics); all 256 sampled rollouts drawn, and the plan being followed is now the rollout of the updated plan, not sample 0 (6.14). The baseline rows are picked failures, said so in 6.14.
+- **Landings sit just past the near edge in every mode, true values included:** the hind feet hit the box's front face and the robot climbs up. The planner's goal cost is flat from 6.15 m on (`goal_margin` 0.15) and the policy was trained to land 0.05 to 0.3 m past the edge (6.14).
+- **Next:** `goal_margin` 0.35 against 0.15, with a check at 1,024 samples, at gravity 12, friction 1.0 and gravity 7, friction 0.3; then the full gravity × friction sweep at gap 0.5; then motor faults on the box jump.
+
 ### 2026-11-29
 
 - **Demo setting (cpw):** gravity and friction stay constant through the run but differ from nominal; no mid-run change. `sim_mppi` now runs that by default (`--constant-physics`). Results and video in [ideas.md](ideas.md), 6.14: with the three-legged policy (see below), online and true values reached 100% and 97% at gravity 12, friction 0.3; fixed 69%.
@@ -32,7 +39,6 @@ Still to set: the deadline and checkpoint dates.
 - **Three-legged gait found (cpw):** the robust and agile jump policies kept a hind leg up on the run-up ([ideas.md](ideas.md), 6.15; measured with `mppi/gait_stats.py`). A feet-air-time fine-tune and the posture term alone both failed. Fixed with Isaac Lab's Spot air-time variance penalty (weight −10, run-up only) plus the posture term, trained from scratch for 10,000 iterations: every foot in contact 22 to 31% of the time, 23 to 43 N.
 - **Sweep over gravity 7 to 12 and friction 0.3 to 1.0** with the four-legged policy (6.14, table there). Fixed values fail clearly only at gravity 7, friction 0.3: 44%, against 97% online and true. At gravity 11 to 12 on friction 0.6 and 1.0 all modes land 45 to 90%, with about 15 points of run-to-run noise. Video `logs/mppi/sim_mppi_constant_g7_rows.mp4`.
 - **Friction estimate fixed again:** slip threshold 0.15 to 0.5 m/s. Gripping feet move faster than 0.15 m/s at touch-down, which pulled the estimate down to 0.43 for a true 1.0; now 0.86 (6.14).
-- **Next, in order:** decide with cpw whether the high-gravity cases need a stronger policy (more training, or a gravity curriculum) or a smaller gap; then motor faults on the box jump.
 
 ### 2026-11-28
 
