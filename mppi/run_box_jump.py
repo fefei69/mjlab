@@ -136,7 +136,18 @@ def make_env(args: argparse.Namespace) -> ManagerBasedRlEnv:
   cfg.scene.sensors = (*(cfg.scene.sensors or ()), normals)
   # Evaluate the nominal robot: drop the robust variants' extra randomization
   # (mass, gains, motor strength, pushes); the estimators assume nominal mass.
-  cfg.events = {k: v for k, v in cfg.events.items() if not k.startswith("dr_")}
+  # `args.trunk_mass` keeps the trunk-mass one, with that range of scales.
+  trunk_mass = getattr(args, "trunk_mass", None)
+  keep = {"dr_trunk_mass"} if trunk_mass is not None else set()
+  cfg.events = {
+    k: v for k, v in cfg.events.items() if not k.startswith("dr_") or k in keep
+  }
+  if trunk_mass is not None:
+    cfg.events["dr_trunk_mass"].params["ranges"] = tuple(trunk_mass)
+  # The task shifts every robot's trunk centre of mass by up to 2.5 to 3 cm at
+  # startup. `args.nominal_com` drops that: the model as designed.
+  if getattr(args, "nominal_com", False):
+    cfg.events.pop("base_com", None)
   # Fallen robots stay where they fell; outcomes are recorded here instead.
   cfg.terminations = {}
   onset = course.layout(0.0).edge - args.change_before

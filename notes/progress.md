@@ -15,7 +15,7 @@ Still to set: the deadline and checkpoint dates.
 ## Setup
 
 - **Training PC:** one RTX 5080, reached over SSH. Rendering works headless, so videos can be recorded without a display.
-- **Code:** the fork `fefei69/mjlab` is the remote `origin`, and `mujocolab/mjlab` is `upstream`. Project work goes on the branch `dev`, which is local only so far.
+- **Code:** the fork `fefei69/mjlab` is the remote `origin`, and `mujocolab/mjlab` is `upstream`. Project work goes on the branch `dev`, pushed to `origin`. cpw is the only developer so far.
 - **Version:** commit `936f7a1`, which is mjlab v1.6.0 plus 60 commits, with MuJoCo and MuJoCo Warp 3.16.
 - **Training budget:** 10,000 PPO iterations with 4096 environments take 1 h 14 min, so several runs fit in a day.
 - **Results:** everything under `logs/` is ignored by git and exists only on the training PC.
@@ -23,6 +23,23 @@ Still to set: the deadline and checkpoint dates.
 - **Running tests on the training PC:** its shell puts ROS on Python's path, and pytest then fails before it starts. Run tests as `env -u PYTHONPATH uv run pytest mppi/tests`. `make check` needs no such change.
 
 ## Log
+
+### 2026-12-01
+
+- **`dev` pushed to `origin`** up to `75f1766d6`; cpw is the only developer for now.
+- **What the box jump still lacks (cpw):** both of the plan's type-agnostic adaptations. The agile policy has no history, and the planner's "online" mode uses estimators that are told gravity and friction are what changes. Decision: a residual with features learned offline and coefficients fitted online, as in Neural-Fly, added to the simulator rollouts ([ideas.md](ideas.md), 6.16). A policy with history, for cells 2 and 4 of the two-by-two table, is still to train.
+- **Step 1 of 4 done: the residual signal is clean** (`mppi/collect_jump_residual.py`). A nominal twin stepped from the robot's state reproduces it exactly at nominal physics; a gravity change shows as 0.90 × (9.81 − g) on the trunk with 0.2 m/s^2 unexplained, a mass change as predicted, low friction when feet slip (6.16).
+- **The planner's copies never matched the robot's centre of mass:** the task's startup shift of up to 3 cm was drawn separately for the robot and for each copy, in every mode of every `sim_mppi` result so far (6.16).
+- **Decided with cpw:** the planner's copies get the designed centre of mass; the robot keeps its random shift as one more unknown. Earlier `sim_mppi` tables used shifted copies.
+- **Step 2 of 4 done: coefficients fitted on the run-up predict the jump** (`mppi/learn_jump_residual.py`, 6.16). On 946 held-out episodes with gravity, friction, mass and centre of mass all changed, the trunk's built-up velocity error in flight falls from 0.54 m/s (nominal simulator) to 0.11 (0.09 if fitted on the jump itself), and the forward error after a low-friction landing from 0.69 to 0.16.
+- **Bug found: every planner rollout started from a stale observation,** the one cached at the end of the previous rollout, so its first action was wrong, in every mode of every `sim_mppi` result so far. Fixed in `SimMppi.load` (6.16).
+- **The features now see the nominal twin's foot forces during the step,** not the robot's measured ones: a simulated copy has the former. Data re-collected, features retrained; flight error 0.08 m/s (was 0.11), step 2's table in 6.16 updated.
+- **Step 3 of 4 done: with the residual the copies predict the landing as well as with the true gravity and friction** (`mppi/check_jump_prediction.py`, 6.16). Landing-point error 0 to 0.6 s before take-off, with gravity, friction, mass and centre of mass all changed: 0.144 m nominal, 0.094 explicit estimates, 0.076 residual, 0.087 true gravity and friction. With gravity and friction alone the explicit estimates lead, 0.062 against 0.072 m.
+- **The learned features did not carry over to a kind of change they were not trained on:** under a 20 N backward pull the residual predicted worse than the nominal copies. Three fixed features were added, a constant trunk acceleration per world axis (Neural-Fly's constant feature); the outcome is then predicted right 91% of the time against 54% (6.16).
+- **Step 4 of 4 done: success table** (6.16; 64 robots per cell; fixed / explicit / residual / true). Four cells with gravity 7 or 12, with and without a mass change, pooled: 67 / 93 / 92 / 94%. Three cells with a 9 to 12 N pull, pooled: 68 / 64 / 86 / 83%.
+- **Low-friction weakness traced (cpw asked for this first):** the residual planner slid off the far end of the box at gravity 7, friction 0.3 (84% against 97% explicit). The clip on scaled residuals (8, about 5 m/s^2) cut the sliding itself; at 30 the cell is 95% and the 12 N backward pull went from 84% to 97%. A structural part remains: the copy's friction is 1.0, so the correction during a slide is the difference of two large brakings, and the slide is still predicted 0.05 m short (6.16).
+- **`sim_mppi` has a `residual` mode** (nominal copies plus the residual, coefficients fitted on the run-up; 18% more time per re-plan), `--pull` and `--trunk-mass`.
+- **Next (for cpw to pick):** a video of the pull case; forgetting in the fit, for a change in the middle of a run; motor faults; the policy with history.
 
 ### 2026-11-30
 

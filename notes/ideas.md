@@ -1225,3 +1225,131 @@ cpw noticed in the videos that the right hind leg looked lame. Measured over 64 
 - **Second try, failed:** mjlab's Go1 velocity-task posture term (`variable_posture`, weight 1, the same tolerances) in the agile task, training from scratch for 10,000 iterations (`2026-11-29_16-34-53_pose`). At 3,000 iterations all four feet stepped, but the loads were already uneven: 48 to 51 N on the front right and hind left, 15 to 18 N on the other two. At 10,000 the right hind was up again: 1% contact, 0.9 N, 0.3 touch-downs per second; the left front 6% and 7 N. The pose term cannot see it, since the leg is held in its default pose, just never put down.
 - **Fix:** Isaac Lab's Spot gait penalty, the variance across the four feet of their air and contact times (capped at 0.5 s), on the run-up only (`air_time_variance` in `box_jump/mdp/jump_terms.py`), with the pose term kept. A phase still under way counts with its length so far; otherwise a leg held up for good would be judged by its last, stale, swing. It reads 0.054 on the 10,000-iteration pose policy and 0.010 on its 3,000-iteration checkpoint. Two weights trained from scratch side by side; at 3,000 iterations −10 was even (25 to 28% contact, 31 to 41 N on every foot) and −30 less so (22 to 47 N), so −30 was stopped.
 - **Result** (`2026-11-29_18-02-31_var10`, 10,000 iterations, now the agile policy): on the run-up every foot is in contact 22 to 31% of the time, carries 23 to 43 N and touches down 6.0 to 6.6 times per second; at 6,000 iterations it was 24 to 45 N, so it did not drift back to three legs. In training it jumps 99% of the time and lands on the box 93%, as the three-legged agile-yaw policy did.
+
+### 6.16 A learned residual for the box-jump planner, as in Neural-Fly
+
+**Status:** `adopted`, steps 1 to 4 done · 2026-12-01
+
+**What was missing (cpw, 2026-12-01).** The box-jump results so far use a policy without history and two hand-written estimators that are told what changes: one for gravity, one for friction. Neither of the original plan's ways of adapting without knowing the kind of change is in the box jump: an online residual in the planner, and a policy with history (2.1). In the two-by-two table the current "online" mode is cell 3 with a known-type estimate, and cells 2 and 4 do not exist for the agile policy.
+
+**Why the walking task's residual does not carry over.** It corrects the planar velocity model. Gravity acts on the jump through the flight time, which the planar velocity on the run-up does not show; the error appears after the jump.
+
+**Decision (cpw): features learned offline, coefficients fitted online by least squares, as in Neural-Fly.** The link from the run-up to the jump is learned offline: the features are trained so that coefficients fitted on the run-up predict the residual in flight and on landing.
+
+- **Residual:** at every policy step the real robot's state is copied into a twin with nominal physics, both take the same action, and the difference of their velocities after the step, divided by the step, is the acceleration the nominal simulator does not explain: 18 numbers, trunk linear and angular (world axes) and 12 joints.
+- **Offline:** many robots, each under one condition, run and jump; a small network gives the feature matrix (18 × P).
+- **Online:** the coefficients are fitted by ridge regression on every run-up step measured so far (`OnlineResidual` in `mppi/jump_residual.py`), the same fit the features are trained with. No forgetting yet: the physics is constant within a run.
+- **In MPPI:** unchanged, except that after every rollout step each copy's velocity is corrected by features × coefficients × the step, the reverse of how the residual is measured, and the copy's observations are recomputed, so contacts and the policy respond to it (`SimMppi.step`). No mass matrix is needed.
+- **Every input of the features exists in a simulated copy:** the state at the start of the step, the action, and the foot forces the nominal simulator computes during the step. The first version used the robot's measured foot forces instead, which a copy does not have once it has left the robot's state.
+- **Friction and other limits** stay unobservable until they bind (a foot that grips moves the same at friction 0.3 and 1.0). The two hand-written estimators become the comparison that is told the kind of change.
+- **Training conditions, first version:** gravity 7 to 12, friction 0.3 to 1.2, trunk mass ×0.8 to 1.35 (all inside the policy's training range), and the task's shift of the centre of mass. A pull on the trunk is held out as an unseen kind. Motor faults come later: the policy trained with torque limits ×0.8 to 1.1 only.
+- **Steps:** 1. collect, check the signal; 2. train the features, check that run-up coefficients predict the jump; 3. add to the rollouts, compare predicted landings; 4. success table against the fixed, known-type and true-value planners.
+
+**Step 1: the residual is clean** (`mppi/collect_jump_residual.py`; 512 robots, 5 s, random run-up speed 1.5 to 3.2 m/s, take-off point and take-off speed 0.6 to 2.5 m/s; one factor changed at a time):
+
+| Changed | Trunk residual on the run-up | Matches |
+|---|---|---|
+| Nothing | 0: of 116,000 steps, 2 above 0.1 m/s^2 | the twin is exact |
+| Gravity 7 to 12 | vertical 1.34 m/s^2 rms, horizontal 0.08 | 0.90 × (9.81 − g), R^2 0.98, 0.21 m/s^2 unexplained |
+| Whole-robot mass ×0.92 to 1.14 | vertical 0.76 m/s^2 rms | 0.93 × (1/scale − 1) × (nominal acceleration + g), R^2 0.97, 0.12 unexplained |
+| Friction 0.3 to 1.2 | above 0.5 m/s^2 in 29% of steps at friction 0.30 to 0.45, 17% at 0.45 to 0.6, 7% at 0.6 to 0.8, under 1% above 0.8 | appears only when feet slip |
+| Trunk centre of mass, up to 3 cm | 0.52 m/s^2 and 5.9 rad/s^2 rms | |
+
+- So the worry that contact would drown the residual did not hold: the twin starts every step from the real state, and one step is too short for contacts to diverge. The joint residual is about 8 rad/s^2 rms under a gravity change, against joint accelerations of about 180.
+- Low friction does show on the run-up, because the feet slip in a quarter of the steps there; friction above 0.8 does not, and does not need to.
+- **Found on the way: the planner's copies did not match the robot.** The task shifts every robot's trunk centre of mass at startup by up to 2.5 cm sideways and forward and 3 cm vertically (`base_com`), and evaluations kept that. The real robot and each of the planner's copies drew different shifts, so with identical gravity and friction a copy still differed from the robot by 0.7 m/s^2 and 9 rad/s^2 rms per step. Every `sim_mppi` result so far has this in all modes, the true-value one included, and every sampled rollout had its own shift. `make_env` now takes `nominal_com` to drop the shift; the twin uses it. Decided with cpw: the planner's copies now have the designed centre of mass (`SimMppi` sets `nominal_com`), and the robot keeps its random shift, as one more change the residual has to pick up. Earlier `sim_mppi` tables were made with shifted copies; step 4 reruns them.
+
+**Step 2: coefficients fitted on the run-up predict the jump** (`mppi/learn_jump_residual.py`).
+
+- **Data:** 2,048 robots × 3 episodes for training and 512 × 2 for testing, each episode under its own gravity (7 to 12), friction (0.3 to 1.2), trunk mass (×0.8 to 1.35, the whole robot ×0.92 to 1.14) and centre-of-mass shift (up to 3 cm).
+- **Model:** residual = scale × F(x) a, with 11 coefficients. 8 features are a network's (two layers of 128, tanh; 57 inputs to an 18 × 8 matrix): joint positions, velocities in the trunk's frame, gravity's direction, the action, and the feet's contact forces in the nominal twin during the step. 3 are fixed: a constant acceleration of the trunk along each world axis, Neural-Fly's constant feature (added in step 3, see there). The trunk's residual is in the trunk's frame. Scales are the residual's usual size per output without the top 1%.
+- **Training:** for each episode, ridge regression on the run-up gives the coefficients, and the loss is the error on the take-off, the flight and the first 0.8 s after touch-down (Huber, the trunk's outputs weighted 4 to 1 against a joint's). 4,000 Adam steps, 20 s.
+- **Result on the 943 test episodes:** the trunk's velocity error built up over each part of the jump, rms over episodes, m/s:
+
+  | Part, direction | Nominal simulator | One gravity-like coefficient | Learned, coefficients from the run-up | Learned, fitted on the jump itself |
+  |---|---|---|---|---|
+  | Take-off, vertical | 0.31 | 0.13 | 0.06 | 0.07 |
+  | Flight, vertical | 0.55 | 0.27 | 0.09 | 0.09 |
+  | Landing, vertical | 1.03 | 0.51 | 0.21 | 0.11 |
+  | Landing, forward | 0.52 | 0.52 | 0.14 | 0.07 |
+  | Landing, forward, friction below 0.5 | 0.97 | 0.97 | 0.21 | 0.11 |
+
+- **The link from the run-up to the jump holds** up to the landing: coefficients from the run-up do as well as coefficients fitted on the jump itself through the flight, and leave about twice the error after touch-down.
+- **Sliding after a low-friction landing is predicted from the run-up** (0.97 to 0.21 m/s), because the feet already slip there. This is the case the fixed planner fails at gravity 7, friction 0.3.
+- **One gravity-like coefficient**, a constant acceleration along gravity fitted on the run-up, is the residual form of the hand-written gravity estimate. It leaves 0.27 m/s in flight here because a mass change looks like gravity in stance but not in flight; the learned features separate the two.
+- **Scaled residuals are clipped at 30, not 8** (found in step 4, see there): at 8, about 5 m/s^2 forward, the clip cut the sliding itself. The table is with 30; the nominal column's landing rows are larger than in earlier versions of this table for the same reason.
+- **Number of learned features:** 4 leave 0.22 m/s in flight; 8, 12 and 16 leave 0.10 to 0.11 (measured with the first version's inputs and no fixed features). 8 are used.
+- **The twin's foot forces are the better input.** With the robot's measured forces of the step before (first version) the flight error was 0.11 m/s; with the twin's, 0.08.
+- The per-step rms error says less: touch-down spikes dominate it.
+- Model: `logs/mppi/jump_residual_features.pt` (not in git yet).
+
+**Step 3: with the residual, the copies predict the landing as well as with the true gravity and friction, also under a pull no feature was trained on** (`mppi/check_jump_prediction.py`).
+
+- **Test:** 512 robots under their own gravity and friction (same ranges) run fixed random plans. Every 0.2 s of the run-up each robot's state is copied into a simulated copy that is rolled out 2 s under the same plan, once per kind of copy. Compared with what the robot then does: where it lands along the course, and whether it is on the box at the end of the 2 s.
+- **Kinds of copy:** nominal physics; the explicit estimates of gravity and friction so far (the "online" mode: told the kind of change); nominal physics plus the residual with the coefficients fitted so far; the true gravity and friction (and the true pull, where there is one).
+- **Check at nominal physics:** every kind predicts the robot's path exactly (error 0.000 m), and the coefficients stay at 0.
+- **Predictions made 0 to 0.6 s before take-off** (landing-point error rms, and how often the predicted outcome is the real one; 1,536 predictions per column, 768 for the pulls):
+
+  | Kind of copy | Gravity, friction, mass and centre of mass | Gravity and friction only | Pull 20 N backward | Pull 25 N sideways |
+  |---|---|---|---|---|
+  | Nominal | 0.143 m, 81% | 0.134 m, 82% | 0.187 m, 57% | 0.097 m, 31% |
+  | Explicit estimates | 0.098 m, 88% | 0.068 m, 93% | 0.182 m, 56% | 0.098 m, 30% |
+  | Residual | 0.087 m, 90% | 0.080 m, 92% | 0.069 m, 91% | 0.091 m, 85% |
+  | True values | 0.087 m, 90% | 0.001 m, 100% | 0.005 m, 100% | 0.020 m, 100% |
+
+- **When more changes than the estimators are told about, the residual is ahead of them and level with the true gravity and friction.** The mass change reads as gravity to the explicit estimate: its gravity error is 0.66 m/s^2 rms, against 0.05 without the mass change.
+- **When only gravity and friction change, the explicit estimates are ahead** (0.068 against 0.080 m), most at friction below 0.5 (0.053 against 0.085 m). There the estimator's model is exactly right, and a friction limit is not linear in any coefficient.
+- **A pull is a kind of change nothing was trained on, and the explicit estimates cannot express it:** they predict like the nominal copies. The residual picks it up from the run-up. Sideways, where the landing point along the course says little, its copy ends 0.43 m (median) from where the robot does, against 1.17 m for the nominal copy.
+- **This needed the three fixed features.** With the 8 learned features alone the residual was worse than nominal under the backward pull (0.26 against 0.17 m, outcome right 46% against 57%) and no better sideways (29% against 35%): features learned from gravity, friction, mass and centre-of-mass changes cannot express a horizontal force in flight. So the learned features cover the kinds they were trained on, and the fixed ones a steady push of any kind. On the trained kinds the fixed features change little (0.079 to 0.076 m and 0.082 to 0.072 m, both with the clip at 8).
+- **The residual's error on the trained kinds is 0.08 to 0.09 m either way:** a floor of its own. Part of it is traced in step 4 (the slide after a low-friction landing).
+- **Predictions that said "on the box" when the robot was not** (0 to 0.3 s before take-off, all four changed, of 209): nominal 69, explicit 32, residual 34, true gravity and friction 26.
+- **Correcting the trunk alone** (6 of the 18 outputs) predicts as well (0.084 against 0.079 m, without the fixed features). All 18 are kept.
+- **Correcting positions too** (the displacement the same acceleration gives over a step, (n + 1) / (2 n) a dt^2 for n physics steps; R^2 0.92 to 0.96 against the measured position gap) changed nothing measurable and was dropped.
+- Repeating a run moves these numbers by about 0.005 m.
+- **Cost:** 1.63 s per re-plan against 1.38 s (16 robots × 256 samples), 18% more.
+
+**Found on the way: every rollout's first action came from a stale observation.** `SimMppi.rollout` started from the observation the environment had cached at the end of the previous rollout, 2 s into another future, not from the state just loaded: the two differed by up to 14 in observation units. One policy step of a wrong action at the start of every rollout, in every mode of every `sim_mppi` result so far. `SimMppi.load` now recomputes the observations; they then equal the robot's exactly. Step 4 reruns the earlier tables with this fix as well.
+
+**Step 4: the residual planner lands about as often as the one with explicit estimates, without being told what changed** (`sim_mppi --modes nominal online residual oracle`; gap 0.5 m, box 0.5 m to the side, 2 seeds × 32 robots per cell, both fixes in).
+
+| Condition | Fixed (nominal) | Explicit estimates | Residual | True values |
+|---|---|---|---|---|
+| Gravity 7, friction 0.3 | 56% | 97% | 95% | 95% |
+| Gravity 12, friction 1.0 | 75% | 89% | 95% | 92% |
+| Gravity 7, friction 0.3, trunk mass ×0.8 to 1.35 | 58% | 95% | 89% | 94% |
+| Gravity 12, friction 1.0, trunk mass ×0.8 to 1.35 | 80% | 91% | 89% | 94% |
+| Gravity 7 to 12, friction 0.3 to 1.2, trunk mass ×0.8 to 1.35 | 97% | 100% | 100% | 100% |
+| Nominal (9.81, 1.0) | 100% | 100% | 100% | 100% |
+| The first four pooled (256 each) | 67% | 93% | 92% | 94% |
+
+- **All three adaptive planners are far above the fixed one and within a few points of each other.** One cell is 64 robots, so about 4 points of noise at 90%.
+- **The mass change does not separate the planners:** ×0.92 to 1.14 on the whole robot is too little to make the explicit estimates fail, though it does worsen their predictions (step 3).
+- **The two fixes barely moved the earlier numbers** (6.14: 56 / 92 / 97% and 77 / 94 / 95% for fixed / explicit / true at the first two rows).
+- **Under a pull on the trunk, a kind of change no feature was trained on and no estimator is told about, the residual planner matches the one that knows the pull** (nominal gravity and friction, same course, 64 robots per cell; the true-value planner's copies have the pull):
+
+  | Pull | Fixed (nominal) | Explicit estimates | Residual | True values |
+  |---|---|---|---|---|
+  | 12 N backward | 72% | 67% | 97% | 91% |
+  | 9 N sideways | 73% | 75% | 91% | 89% |
+  | 12 N sideways | 59% | 50% | 72% | 70% |
+  | Pooled (192 each) | 68% | 64% | 86% | 83% |
+
+- The explicit estimates do no better than fixed values there: neither gravity nor friction changed.
+- **Pull strength had to be found:** 6 N in any direction and 12 N forward leave every planner at 91 to 100% (32 robots); 20 N backward and 25 N sideways defeat all of them, the one that knows the pull too (0 to 9%). The policy never trained with a pull.
+- `sim_mppi` takes `--pull` for a constant force on the trunk and `--trunk-mass`.
+
+**The clip on the residual hid the slide after a low-friction landing** (cpw asked for the residual's weakness at low friction to be traced first).
+
+- **Symptom:** with the clip at 8 the residual planner landed 84% at gravity 7, friction 0.3, against 97% with explicit estimates, and its failures ended past the far end of the box (7.1 to 7.4 m on a box to 7.0 m). The landing point was predicted without bias; the slide after it was 0.07 m too short on average at friction 0.3 to 0.5 (nominal copies: 0.10 m too short; explicit: 0.00). At friction above 0.5 the residual and the explicit estimates predict the slide equally well.
+- **Cause 1, fixed: scaled residuals were clipped at 8** to keep touch-down spikes out of the fit: 5 m/s^2 forward. But a foot sliding at friction 0.3 where the nominal simulator has 1.0 is a residual of 0.7 g, 5 to 8 m/s^2, and more under the load of a landing: 5% of the landing steps below friction 0.5 were beyond the clip (99th percentile 17.6 scaled units, against 4.1 above friction 0.8). The clip removed 27% of the velocity the slide builds up. It is now 30, which leaves 0.2% of those steps beyond it.
+- **Effect:** predicted one step at a time the features now give 91% of that velocity (69% before). In the planner: gravity 7, friction 0.3 goes from 84% to 95%, and the 12 N backward pull from 84% to 97%; the other cells stay within noise (tables above are with the clip at 30). The landing-point error rises a little (0.076 to 0.087 m and 0.072 to 0.080 m in step 3's table).
+- **Cause 2, structural, still there:** rolled out, the residual copy still slides 0.05 m too short at friction 0.3 to 0.5. The copy's friction is 1.0, so while it slides the simulator brakes it at about 9.8 m/s^2 where the robot brakes at about 2.9, and the residual has to give back the 6.9 between: a 10% error in the correction is a 25% error in the braking, and once the copy has slowed its feet grip and it leaves the sliding state. The explicit estimate changes the simulator's friction itself and has none of this.
+- **If friction below 0.5 matters more later:** use the explicit friction estimate in the copies and in the twin and let the residual carry the rest (friction is a parameter the simulator already has). Not done: at 95% against 97% it is not needed now.
+
+**Where this leaves the method.**
+
+- The residual planner is the first box-jump planner that is not told what changed: one model, 11 coefficients fitted on the run-up, covers gravity, friction, mass, centre of mass and a steady pull.
+- Against explicit estimates it is level on the changes those estimate, and well ahead on a change they cannot express.
+- It still uses the simulator's full state (the twin starts from it) and the twin itself; so does every `sim_mppi` mode.
+- **Open:** the slide after a low-friction landing is still predicted 0.05 m short; the fit has no forgetting, so a change in the middle of a run is not followed yet; motor faults and a policy with history (cells 2 and 4 of 2.1) are not done.
+

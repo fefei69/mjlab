@@ -9,6 +9,16 @@ rate at a few knots, plus when to take off and how hard. Each copy is scored
 by where the robot ends up and whether it fell. No model of the policy is
 fitted: the rollouts are the policy itself.
 
+What the copies' physics is depends on the mode:
+
+- `nominal`: gravity 9.81 and friction 1.0, no adaptation,
+- `online`: gravity and friction estimated explicitly, from the feet's push and
+  from foot slip (the kind of change is known),
+- `residual`: nominal physics plus a learned residual whose coefficients are
+  fitted online from how the robot's motion differs from the nominal
+  simulator's (the kind of change is not known),
+- `oracle`: the simulator's true gravity and friction.
+
 The cost knows only geometry: the region the robot should come to rest in, and
 falling (the trunk dropping below where it started, or tipping over).
 
@@ -20,6 +30,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +50,8 @@ from mppi.jump_planner import (
   CentroidalGravityEstimator,
   FrictionEstimator,
 )
+from mppi.jump_residual import OnlineResidual, StepStart, velocity
+from mppi.learn_jump_residual import JumpResidualFeatures
 from mppi.run_box_jump import (
   FEET,
   FEET_NORMALS,
@@ -50,7 +63,7 @@ from mppi.run_box_jump import (
 from mppi.viz import PLAN_COLOR, TRAIL_COLOR, Hud, cost_colors, draw_polyline
 
 TASK_ID = "Mjlab-BoxJump-Unitree-Go1-Robust"
-MODES = ("nominal", "online", "oracle")
+MODES = ("nominal", "online", "residual", "oracle")
 GOAL_COLOR = (0.30, 1.00, 0.85, 0.35)
 MAX_SAMPLE_SEGMENTS = 6000  # Drawn segments of sampled paths per frame.
 
@@ -106,6 +119,10 @@ class SimMppi:
     plan_args.video = False
     plan_args.vz_range = cfg.vz_range
     plan_args.physics_dt = cfg.physics_dt
+    # The copies are the robot as designed: no random shift of the trunk's
+    # centre of mass, which each copy would draw differently from the robot.
+    plan_args.nominal_com = True
+    plan_args.trunk_mass = None
     self.env = make_env(plan_args)
     self.env.cfg.rewards = {}
     self.vec = RslRlVecEnvWrapper(self.env)
@@ -117,6 +134,9 @@ class SimMppi:
     assert isinstance(change, PhysicsChange)
     self.physics = change
     self.robot = self.env.scene["robot"]
+    self.feet = self.env.scene["feet_ground_contact"]
+    self.residual: OnlineResidual | None = None
+    """If set, added to every copy's motion with the coefficients of its robot."""
     self.dev = self.env.device
     self.dt = self.env.step_dt
     self.steps = round(cfg.horizon / self.dt)
@@ -219,8 +239,36 @@ class SimMppi:
     self.physics.gravity[:] = gravity[self.src]
     self.physics.friction[:] = friction[self.src]
     self.physics._write(self.all)  # noqa: SLF001
+    self._refresh()
+
+  def _refresh(self) -> None:
+    """Derived quantities and observations of the state just written. Without
+    this the policy's first action would come from the observation cached at
+    the end of the last rollout."""
     self.env.sim.forward()
     self.env.sim.sense()
+    self.env.observation_manager.compute(update_history=True)
+
+  def step(self, obs) -> Any:
+    """One policy step of every copy from observations `obs`; the next ones.
+
+    With a residual, each copy's velocity is then corrected by the acceleration
+    the residual predicts for that step times the step: the reverse of how the
+    residual is measured (see `ResidualFitter`)."""
+    with torch.no_grad():
+      action = self.policy(obs)
+      if self.residual is None:
+        return self.vec.step(action)[0]
+      start = StepStart.of(self.robot, action)
+      self.vec.step(action)
+      force = self.feet.data.force_history.mean(dim=2)
+      coef = self.residual.coef[self.src]
+      acc = self.residual.acceleration(start, force, coef)
+      v = velocity(self.robot) + self.dt * acc
+    self.robot.write_root_link_velocity_to_sim(v[:, :6])
+    self.robot.write_joint_velocity_to_sim(v[:, 6:])
+    self._refresh()
+    return self.vec.get_observations()
 
   def rollout(self, u: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Cost (N, K) and trunk paths (N, K, H, 3) of plans `u` (N, K, D)."""
@@ -237,8 +285,7 @@ class SimMppi:
       vx, vy, wz, jump, vz = self.command_at(flat, h * self.dt)
       trigger = torch.where(jump, -inf, inf)
       self.cmd.set_plan(vx, trigger, vz, vy=vy, wz=wz)
-      with torch.no_grad():
-        obs, *_ = self.vec.step(self.policy(obs))
+      obs = self.step(obs)
       pos = self.cmd.position()
       fell |= (pos[:, 2] < -0.1) | (self.robot.data.projected_gravity_b[:, 2] > -0.5)
       dx = (x0 - pos[:, 0]).clamp(min=0) + (pos[:, 0] - x1).clamp(min=0)
@@ -281,10 +328,103 @@ class SimMppi:
     return self.rollout(u)[1][:, 0]
 
 
-def run_mode(mode, env, vec, policy, planner: SimMppi, args) -> dict[str, np.ndarray]:
+def pull_trunk(env: ManagerBasedRlEnv, force: Sequence[float] | None) -> None:
+  """Pull every robot's trunk with a constant force (N, world axes) from now
+  on; None removes the pull. A reset removes it too."""
+  robot = env.scene["robot"]
+  ids = robot.find_bodies("trunk")[0]
+  wrench = torch.zeros(env.num_envs, len(ids), 3, device=env.device)
+  robot.write_external_wrench_to_sim(wrench, wrench, body_ids=ids)
+  if force is not None:
+    pull = wrench + torch.tensor(tuple(force), device=env.device)
+    robot.write_external_wrench_to_sim(pull, wrench, body_ids=ids)
+
+
+class ResidualFitter:
+  """Measures the residual on the robots, one policy step at a time, and fits
+  each robot's coefficients to it.
+
+  A twin with nominal physics takes every robot's state and action before the
+  step; after it, how much more the robot accelerated than its twin is the
+  residual of that step.
+
+    fitter.begin(action); vec.step(action); fitter.end(use)
+  """
+
+  def __init__(self, args, env: ManagerBasedRlEnv, policy, features, **kwargs) -> None:
+    self.env, self.robot = env, env.scene["robot"]
+    n, dev = env.num_envs, env.device
+    self.twin = SimMppi(args, n, policy, SimMppiCfg(num_samples=1))
+    self.residual = OnlineResidual(features, n, **kwargs)
+    self._g = torch.full((n,), NOMINAL_GRAVITY, device=dev)
+    self._mu = torch.ones(n, device=dev)
+    self._start: StepStart | None = None
+
+  def begin(self, action: torch.Tensor) -> None:
+    """Before the robots step with `action`."""
+    self.twin.load(self.env, self._g, self._mu)
+    self._start = StepStart.of(self.robot, action)
+
+  def end(self, use: torch.Tensor) -> torch.Tensor:
+    """After the robots stepped: the residual (N, 18), world axes. The robots
+    in `use` (N,) have it added to what their coefficients are fitted on."""
+    assert self._start is not None
+    self.twin.vec.step(self._start.action)
+    acc = (velocity(self.robot) - velocity(self.twin.robot)) / self.env.step_dt
+    force = self.twin.feet.data.force_history.mean(dim=2)
+    self.residual.update(self._start, force, acc, use)
+    return acc
+
+  def close(self) -> None:
+    self.twin.env.close()
+
+
+class PhysicsEstimators:
+  """Gravity from the feet's push and friction from foot slip, per robot: the
+  explicit estimate, for a change whose kind is known."""
+
+  def __init__(self, env: ManagerBasedRlEnv) -> None:
+    self.robot = robot = env.scene["robot"]
+    self.feet = env.scene["feet_ground_contact"]
+    normals = env.scene[FEET_NORMALS]
+    assert isinstance(normals, ContactSensor)
+    self.normals = normals
+    self.foot_sites = robot.find_sites(FEET, preserve_order=True)[0]
+    self.masses = torch.as_tensor(
+      env.sim.mj_model.body_mass[robot.indexing.body_ids.cpu()],
+      dtype=torch.float32,
+      device=env.device,
+    )
+    n, total = env.num_envs, float(self.masses.sum())
+    self.gravity_est = CentroidalGravityEstimator(
+      n, env.step_dt, total, device=env.device
+    )
+    self.friction_est = FrictionEstimator(n, device=env.device)
+
+  def update(self) -> tuple[torch.Tensor, torch.Tensor]:
+    """Take in the last policy step; the gravity and friction estimates (N,)."""
+    d = self.robot.data
+    com_vel = (d.body_com_lin_vel_w * self.masses[None, :, None]).sum(1)
+    self.gravity_est.update(self.feet.data.force_history, com_vel / self.masses.sum())
+    contact, normal = self.normals.data.force, self.normals.data.normal
+    assert contact is not None and normal is not None
+    self.friction_est.update(contact, d.site_lin_vel_w[:, self.foot_sites], normal)
+    return (
+      self.gravity_est.gravity.clamp(3.0, 20.0),
+      self.friction_est.friction.clamp(0.05, 2.0),
+    )
+
+
+def run_mode(
+  mode, env, vec, policy, planner: SimMppi, args, fitter: ResidualFitter | None = None
+) -> dict[str, np.ndarray]:
   torch.manual_seed(args.seed)
   vec.reset()
   obs = vec.get_observations()
+  # A pull is a change of a kind no planner is told about; only the copies of
+  # the true-value planner have it.
+  pull_trunk(env, args.pull)
+  pull_trunk(planner.env, args.pull if mode == "oracle" else None)
   n, dev, dt = env.num_envs, env.device, env.step_dt
   shown = args.video_robot  # The robot the video follows.
   robot = env.scene["robot"]
@@ -292,17 +432,12 @@ def run_mode(mode, env, vec, policy, planner: SimMppi, args) -> dict[str, np.nda
   assert isinstance(cmd, JumpCommand)
   change = env.event_manager.get_term_cfg("physics_change").func
   assert isinstance(change, PhysicsChange)
-  feet_sensor = env.scene["feet_ground_contact"]
-  normals = env.scene[FEET_NORMALS]
-  assert isinstance(normals, ContactSensor)
-  foot_sites = robot.find_sites(FEET, preserve_order=True)[0]
-  masses = torch.as_tensor(
-    env.sim.mj_model.body_mass[robot.indexing.body_ids.cpu()],
-    dtype=torch.float32,
-    device=dev,
-  )
-  gravity_est = CentroidalGravityEstimator(n, dt, float(masses.sum()), device=dev)
-  friction_est = FrictionEstimator(n, device=dev)
+  estimators = PhysicsEstimators(env)
+  planner.residual = None
+  if mode == "residual":
+    assert fitter is not None, "the residual mode needs --features"
+    fitter.residual.reset()
+    planner.residual = fitter.residual
   planner.mean[:] = 0.0
   nk = planner.cfg.num_knots
   planner.mean[:, :nk] = 1.5
@@ -370,19 +505,11 @@ def run_mode(mode, env, vec, policy, planner: SimMppi, args) -> dict[str, np.nda
       )
     for step in range(round(args.duration / dt)):
       t = step * dt
-      history = feet_sensor.data.force_history
-      com_vel = (robot.data.body_com_lin_vel_w * masses[None, :, None]).sum(1)
-      gravity_est.update(history, com_vel / masses.sum())
-      contact, normal = normals.data.force, normals.data.normal
-      assert contact is not None and normal is not None
-      friction_est.update(contact, robot.data.site_lin_vel_w[:, foot_sites], normal)
-      if mode == "nominal":
+      g, mu = estimators.update()
+      if mode in ("nominal", "residual"):
         g = torch.full((n,), NOMINAL_GRAVITY, device=dev)
         mu = torch.ones(n, device=dev)
-      elif mode == "online":
-        g = gravity_est.gravity.clamp(3.0, 20.0)
-        mu = friction_est.friction.clamp(0.05, 2.0)
-      else:
+      elif mode == "oracle":
         g, mu = change.gravity.clone(), change.friction.clone()
 
       running = cmd.phase == JumpPhase.RUN
@@ -406,7 +533,14 @@ def run_mode(mode, env, vec, policy, planner: SimMppi, args) -> dict[str, np.nda
       trigger = torch.where(jump, -torch.inf, torch.inf)
       cmd.set_plan(vx, trigger, vz, vy=vy, wz=wz)
       with torch.no_grad():
-        obs, *_ = vec.step(policy(obs))
+        action = policy(obs)
+      if mode == "residual" and fitter is not None:
+        # Fitted on the run-up only: all there is before the jump is chosen.
+        fitter.begin(action)
+        obs, *_ = vec.step(action)
+        fitter.end(running & ~fell)
+      else:
+        obs, *_ = vec.step(action)
       fell |= cmd.position()[:, 2] < -0.1
       trail.append(robot.data.root_link_pos_w[shown].cpu().numpy())
       if video is not None:
@@ -438,7 +572,25 @@ def main() -> None:
   p = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
   p.add_argument("--checkpoint", type=Path, required=True)
   p.add_argument("--task", default=TASK_ID)
-  p.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
+  p.add_argument(
+    "--modes", nargs="+", choices=MODES, default=["nominal", "online", "oracle"]
+  )
+  p.add_argument(
+    "--features",
+    type=Path,
+    default=Path("logs/mppi/jump_residual_features.pt"),
+    help="Learned features of the residual, for the residual mode.",
+  )
+  p.add_argument(
+    "--trunk-mass", type=float, nargs=2, default=None, help="Range of scales."
+  )
+  p.add_argument(
+    "--pull",
+    type=float,
+    nargs=3,
+    default=None,
+    help="A constant force on the trunk, N, world axes (x along the course).",
+  )
   p.add_argument("--num-envs", type=int, default=8)
   p.add_argument("--num-samples", type=int, default=256, help="Plans per robot.")
   p.add_argument("--lam", type=float, default=3.0, help="MPPI temperature.")
@@ -489,7 +641,13 @@ def main() -> None:
   env = make_env(args)
   vec, policy = load_policy(env, args)
   planner = SimMppi(args, args.num_envs, policy, cfg)
-  results = {m: run_mode(m, env, vec, policy, planner, args) for m in args.modes}
+  fitter = None
+  if "residual" in args.modes:
+    features = JumpResidualFeatures.load(args.features, args.device)
+    fitter = ResidualFitter(args, env, policy, features)
+  results = {
+    m: run_mode(m, env, vec, policy, planner, args, fitter) for m in args.modes
+  }
   if args.save:
     flat: dict[str, Any] = {
       f"{m}_{k}": v for m, r in results.items() for k, v in r.items()
@@ -497,6 +655,8 @@ def main() -> None:
     np.savez(args.save, **flat)
   env.close()
   planner.env.close()
+  if fitter is not None:
+    fitter.close()
 
 
 if __name__ == "__main__":
