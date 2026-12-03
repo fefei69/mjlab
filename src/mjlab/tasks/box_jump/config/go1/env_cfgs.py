@@ -13,7 +13,7 @@ from dataclasses import replace
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
-from mjlab.managers.observation_manager import ObservationTermCfg
+from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
@@ -47,6 +47,9 @@ PHYSICS_PARAMS = {
   "onset_x": (0.5, 4.5),
   "prob": 0.5,
 }
+# The largest pull when the pull is randomized, N: above the 12 N of the
+# evaluations, so those are inside the range and not at its edge.
+PULL_MAX_FORCE = 15.0
 # The robust variant (2026-11-25): changes come later and more often, a third of
 # them low gravity with low friction, the case where a fast landing is hardest
 # to stop from.
@@ -67,15 +70,23 @@ def unitree_go1_box_jump_env_cfg(
   history_length: int = 0,
   robust: bool = False,
   agile: bool = False,
+  rma: bool = False,
+  pull: bool = False,
 ) -> ManagerBasedRlEnvCfg:
   """Go1 runs along the long box and jumps onto the small one on command.
 
   With `history_length` > 0 the actor sees that many past steps of every
-  observation except the command and the course ahead. `robust` adds a penalty
+  observation except the command and the course ahead. `rma` leaves the actor's
+  observations as they are and adds the two groups that rapid motor adaptation
+  (`rma.py`) needs: "env_factors", the true values of what is randomized, and
+  "history", the last `HISTORY_LENGTH` steps of what the robot senses and does,
+  as (steps, channels). `robust` adds a penalty
   on forward speed after landing, oversamples late, hard gravity and friction
   changes, and randomizes the robot more: trunk mass (a payload), PD gains,
   motor torque limits, and small pushes. Those extra randomization events are
-  named "dr_*" so that evaluations can drop them.
+  named "dr_*" so that evaluations can drop them. `pull` adds one more: a
+  constant horizontal force on the trunk, drawn at each reset, which the critic
+  and the "env_factors" group then see.
   """
   cfg = unitree_go1_rough_env_cfg()
 
@@ -152,6 +163,24 @@ def unitree_go1_box_jump_env_cfg(
         actor[name] = replace(term, history_length=history_length)
   cfg.observations["actor"].terms = actor
   cfg.observations["critic"].terms = critic
+  if rma:
+    cfg.observations["env_factors"] = ObservationGroupCfg(
+      terms={
+        "physics": ObservationTermCfg(func=jump_mdp.physics_params),
+        "robot": ObservationTermCfg(
+          func=jump_mdp.robot_params,
+          params={"asset_cfg": SceneEntityCfg("robot", body_names=("trunk",))},
+        ),
+      },
+    )
+    cfg.observations["history"] = ObservationGroupCfg(
+      terms={
+        name: replace(term, history_length=HISTORY_LENGTH, flatten_history_dim=False)
+        for name, term in actor.items()
+        if name not in ("command", "course")
+      },
+      enable_corruption=True,
+    )
 
   # Events: start on the long box facing the gap; gravity and friction change.
   cfg.events = {
@@ -271,6 +300,21 @@ def unitree_go1_box_jump_env_cfg(
       },
     )
 
+  if pull:
+    cfg.events["dr_pull"] = EventTermCfg(
+      func=jump_mdp.horizontal_pull,
+      mode="reset",
+      params={
+        "max_force": PULL_MAX_FORCE,
+        "asset_cfg": SceneEntityCfg("robot", body_names=("trunk",)),
+      },
+    )
+    for group in ("critic", "env_factors") if rma else ("critic",):
+      cfg.observations[group].terms["pull"] = ObservationTermCfg(
+        func=jump_mdp.pull_force,
+        params={"asset_cfg": SceneEntityCfg("robot", body_names=("trunk",))},
+      )
+
   if agile:
     # For a planner that commands sideways and turning too: start off the centre
     # line and askew on a wider run-up, with random sideways and turning commands
@@ -319,6 +363,8 @@ def unitree_go1_box_jump_env_cfg(
   if play:
     cfg.episode_length_s = int(1e9)
     cfg.observations["actor"].enable_corruption = False
+    if rma:
+      cfg.observations["history"].enable_corruption = False
     cfg.curriculum = {}
     cfg.terminations = {"fell_off": cfg.terminations["fell_off"]}
   return cfg

@@ -164,8 +164,8 @@ def make_env(args: argparse.Namespace) -> ManagerBasedRlEnv:
     prob=0.0 if constant else args.change_prob,
   )
   # A chase camera, behind and to the left of the robot, that sees the course
-  # ahead and so the planned jump from the start.
-  cfg.viewer = ViewerConfig(
+  # ahead and so the planned jump from the start; or the view in `args.viewer`.
+  cfg.viewer = getattr(args, "viewer", None) or ViewerConfig(
     origin_type=ViewerConfig.OriginType.ASSET_ROOT,
     entity_name="robot",
     distance=getattr(args, "cam_distance", CAMERA[0]),

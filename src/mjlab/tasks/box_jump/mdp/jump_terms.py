@@ -1,4 +1,5 @@
-"""Observations, rewards, terminations and curriculum of the box-jump task.
+"""Observations, rewards, terminations, curriculum and a pull event of the
+box-jump task.
 
 They read the jump command's phase and course geometry (`jump_command.py`).
 """
@@ -9,6 +10,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from mjlab.entity import Entity
+from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.tasks.box_jump.mdp.jump_command import (
   NOMINAL_GRAVITY,
   JumpCommand,
@@ -24,11 +27,14 @@ __all__ = [
   "base_height",
   "course_ahead",
   "fell_off_course",
+  "horizontal_pull",
   "jump_phase",
   "landed_on_pad",
   "landing_brake",
   "speed_after_landing",
   "physics_params",
+  "pull_force",
+  "robot_params",
   "takeoff_push",
   "takeoff_velocity",
   "terrain_levels_jump",
@@ -72,6 +78,59 @@ def physics_params(
   term = env.event_manager.get_term_cfg(event_name).func
   assert isinstance(term, physics_change)
   return torch.stack([term.gravity / NOMINAL_GRAVITY, term.friction], dim=-1)
+
+
+def robot_params(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+  """What the task randomizes on the robot itself, relative to its design: the
+  mass (scale) and centre of mass (offset, in units of 0.03 m) of the body that
+  `asset_cfg` names, and every motor's stiffness, damping and torque limit
+  (scales). Privileged."""
+  robot: Entity = env.scene[asset_cfg.name]
+  model, default = env.sim.model, env.sim.get_default_field
+  trunk = robot.indexing.body_ids[asset_cfg.body_ids]
+  ctrl = robot.indexing.ctrl_ids
+  parts = [
+    model.body_mass[:, trunk] / default("body_mass")[trunk],
+    (model.body_ipos[:, trunk] - default("body_ipos")[trunk]).flatten(1) / 0.03,
+    model.actuator_gainprm[:, ctrl, 0] / default("actuator_gainprm")[ctrl, 0],
+    model.actuator_biasprm[:, ctrl, 2] / default("actuator_biasprm")[ctrl, 2],
+    model.actuator_forcerange[:, ctrl, 1] / default("actuator_forcerange")[ctrl, 1],
+  ]
+  # A field that no event randomizes has one row for all robots.
+  return torch.cat([part.expand(env.num_envs, -1) for part in parts], dim=-1)
+
+
+def pull_force(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+  """The external force on the bodies that `asset_cfg` names, world axes, in
+  units of 10 N. Privileged."""
+  robot: Entity = env.scene[asset_cfg.name]
+  return robot.data.body_external_force[:, asset_cfg.body_ids].flatten(1) / 10.0
+
+
+# Events.
+
+
+def horizontal_pull(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  max_force: float,
+  asset_cfg: SceneEntityCfg,
+) -> None:
+  """Pull the bodies that `asset_cfg` names with a constant horizontal force,
+  drawn anew at each reset (``mode="reset"``): any direction, magnitude uniform
+  up to `max_force` (N). The force holds until the next reset."""
+  robot: Entity = env.scene[asset_cfg.name]
+  if env_ids is None:
+    env_ids = torch.arange(env.num_envs, device=env.device)
+  num_bodies = len(robot.indexing.body_ids[asset_cfg.body_ids])
+  angle = 2 * torch.pi * torch.rand(len(env_ids), 1, device=env.device)
+  size = max_force * torch.rand(len(env_ids), 1, device=env.device)
+  force = torch.zeros(len(env_ids), num_bodies, 3, device=env.device)
+  force[..., 0] = size * angle.cos()
+  force[..., 1] = size * angle.sin()
+  robot.write_external_wrench_to_sim(
+    force, torch.zeros_like(force), env_ids=env_ids, body_ids=asset_cfg.body_ids
+  )
 
 
 # Rewards.

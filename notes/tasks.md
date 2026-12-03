@@ -24,7 +24,7 @@ What exists today, on the branch `dev`:
 | Planar motion model, fitted offline by least squares (`mppi/planar_model.py`) | Built and working |
 | Two demos: race around a circle, push a box through goals | Working, with videos |
 | Anything that changes the robot mid-run | Only a steady pull on the trunk, for testing the planner (`--pull` in the race demo). Motor faults not built. |
-| Policy with history | Not built |
+| Policy with history | Done for the box jump (2026-12-02) with RMA: an adaptation module estimates a latent of the dynamics from 0.5 s of history. With a fixed planner, 89% against 67% without history under changed gravity, friction and mass; no gain under a pull. A first version with flat history failed. See [ideas.md](ideas.md) entries 6.17 and 6.18. |
 | Planner that re-fits its model online | Built and tested against a pull (`mppi/residual_model.py`, `--residual`), not yet on motor faults. See [ideas.md](ideas.md) entry 3.11. |
 
 Results and the commands to reproduce them are in [progress.md](progress.md). The original plan is in [plan.md](plan.md).
@@ -83,7 +83,7 @@ What each comparison shows:
 Rules that keep it fair:
 
 - **Same planner everywhere.** All four use the same MPPI, cost and command limits. Only the model differs.
-- **Same training for both policies.** Both are trained on the same changes for the same number of steps. Only the history differs.
+- **Same training for both policies.** Both are trained on the same changes for the same number of steps. Only the history differs. With RMA ([ideas.md](ideas.md) entry 6.18) the task, reward, changes, seed and PPO budget are the same; the policy with history also has an encoder of the true values during training and a second phase of 13 minutes that trains the adaptation module.
 - **Same trials.** Every controller faces the same changes at the same times.
 
 What to measure, over 50 trials per controller and change:

@@ -6,6 +6,7 @@ import mujoco
 import pytest
 import torch
 from conftest import get_test_device
+from tensordict import TensorDict
 
 from mjlab.entity import EntityCfg
 from mjlab.envs import ManagerBasedRlEnv
@@ -13,8 +14,10 @@ from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.scene import Scene, SceneCfg
 from mjlab.sim.sim import Simulation, SimulationCfg
+from mjlab.tasks.box_jump.config.go1.env_cfgs import HISTORY_LENGTH
 from mjlab.tasks.box_jump.course import BoxJumpCourseCfg, box_jump_terrain
 from mjlab.tasks.box_jump.mdp import JumpCommand, JumpPhase, physics_change
+from mjlab.tasks.box_jump.rma import RmaStudent, RmaTeacher
 from mjlab.tasks.registry import load_env_cfg
 from mjlab.tasks.velocity.config.go1.env_cfgs import unitree_go1_flat_env_cfg
 from mjlab.terrains.terrain_generator import TerrainGenerator
@@ -205,3 +208,80 @@ def test_jump_phases_follow_the_robot(device):
     assert cmd.command[0, 0] == 0.0 and cmd.command[0, 3] == 0.0  # Stop.
   finally:
     env.close()
+
+
+def test_rma_task_adds_groups_without_touching_the_actors():
+  plain = load_env_cfg("Mjlab-BoxJump-Unitree-Go1-Agile")
+  cfg = load_env_cfg("Mjlab-BoxJump-Unitree-Go1-Agile-Rma")
+  actor, history = cfg.observations["actor"], cfg.observations["history"]
+  assert set(actor.terms) == set(plain.observations["actor"].terms)
+  assert all(term.history_length == 0 for term in actor.terms.values())
+  assert set(history.terms) == set(actor.terms) - {"command", "course"}
+  assert all(
+    term.history_length == HISTORY_LENGTH and not term.flatten_history_dim
+    for term in history.terms.values()
+  )
+  assert set(cfg.observations["env_factors"].terms) == {"physics", "robot"}
+
+
+def test_pull_task_draws_a_horizontal_pull_at_reset_and_shows_it(device):
+  cfg = load_env_cfg("Mjlab-BoxJump-Unitree-Go1-Agile-Rma-Pull")
+  plain = load_env_cfg("Mjlab-BoxJump-Unitree-Go1-Agile-Rma")
+  assert "dr_pull" not in plain.events and cfg.events["dr_pull"].mode == "reset"
+  cfg.scene.num_envs = 4
+  env = ManagerBasedRlEnv(cfg, device=device)
+  try:
+    obs, _ = env.reset()
+    robot = env.scene["robot"]
+    force = robot.data.body_external_force[:, robot.find_bodies("trunk")[0][0]]
+    limit = cfg.events["dr_pull"].params["max_force"]
+    assert (force[:, 2] == 0).all() and (force.norm(dim=-1) <= limit).all()
+    assert len(force.unique(dim=0)) == 4  # Each robot has its own.
+    # The true values end with the pull, in units of 10 N.
+    factors = obs["env_factors"]
+    assert isinstance(factors, torch.Tensor)
+    assert torch.allclose(factors[:, -3:], force / 10.0)
+
+    before = force.clone()
+    env.reset(env_ids=torch.tensor([0], device=device))
+    after = robot.data.body_external_force[:, robot.find_bodies("trunk")[0][0]]
+    assert not torch.equal(after[0], before[0])
+    assert torch.equal(after[1:], before[1:])
+  finally:
+    env.close()
+
+
+def test_rma_actors_differ_only_in_where_the_latent_comes_from():
+  torch.manual_seed(0)
+  n = 5
+  obs = TensorDict(
+    {
+      "actor": torch.randn(n, 55),
+      "env_factors": torch.randn(n, 42),
+      "history": torch.randn(n, HISTORY_LENGTH, 48),
+    },
+    batch_size=[n],
+  )
+  groups = {"actor": ["actor", "env_factors", "history"]}
+  dist = {"class_name": "GaussianDistribution", "init_std": 1.0, "std_type": "scalar"}
+  teacher = RmaTeacher(obs, groups, "actor", 12, distribution_cfg=dist)
+  student = RmaStudent(obs, groups, "actor", 12, distribution_cfg=dist)
+  # A checkpoint of one phase loads into the other phase's actor.
+  student.load_state_dict(teacher.state_dict())
+
+  def changed(group: str) -> TensorDict:
+    other, value = obs.clone(), obs[group]
+    assert isinstance(value, torch.Tensor)
+    other[group] = torch.randn_like(value)
+    return other
+
+  with torch.no_grad():
+    assert torch.equal(teacher(obs), teacher(changed("history")))
+    assert not torch.equal(teacher(obs), teacher(changed("env_factors")))
+    assert torch.equal(student(obs), student(changed("env_factors")))
+    assert not torch.equal(student(obs), student(changed("history")))
+    # The same base policy: equal (here zero) latents give equal actions.
+    for module in (student.adaptation, teacher.factor_encoder):
+      for parameter in module.parameters():
+        parameter.zero_()
+    assert torch.equal(teacher(obs), student(obs))

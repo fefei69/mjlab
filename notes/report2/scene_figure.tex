@@ -1,0 +1,30 @@
+% The task's scene with labels, for the second preliminary report.
+%
+% The picture only: \resizebox{\linewidth}{!}{\input{scene_figure}}.
+% scene.jpg is rendered by render_scene.py, which also prints where points of
+% the course fall in the image; the coordinates below are those, as fractions
+% of the image from its lower left corner.
+\begin{tikzpicture}[
+    lab/.style={font=\scriptsize, inner sep=1.2pt, align=center},
+    tag/.style={lab, fill=white, fill opacity=0.85, text opacity=1,
+      rounded corners=1pt},
+    dim/.style={latex-latex, draw=white, line width=0.7pt},
+    lead/.style={draw=black!70, line width=0.4pt},
+  ]
+  \node[anchor=south west, inner sep=0] (img)
+    {\includegraphics[width=8.8cm]{scene.jpg}};
+  \begin{scope}[x={(img.south east)}, y={(img.north west)}]
+    \node[lab, rotate=-16.9] at (0.165, 0.463) {run-up box};
+    % The gap, from the middle of the run-up's edge to the landing box.
+    \draw[dim] (0.564, 0.402) -- (0.661, 0.343);
+    \node[tag] (gap) at (0.47, 0.13) {gap 0.5 m};
+    \draw[lead] (gap.north east) -- (0.608, 0.365);
+    \node[tag] (pad) at (0.80, 0.06) {landing box, 0.5 m to the side};
+    \draw[lead] (pad.north) -- (0.80, 0.27);
+    % What the robot does.
+    \node[lab] at (0.30, 0.93) {1. run-up};
+    \node[lab] at (0.635, 0.80) {2. jump};
+    \node[lab] at (0.84, 0.70) {3. stop on the box};
+    \node[lab, text=orange!55!black] (path) at (0.10, 0.955) {trunk path};
+  \end{scope}
+\end{tikzpicture}

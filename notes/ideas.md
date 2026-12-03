@@ -547,7 +547,9 @@ Give the critic which leg is damaged, how much, and whether the motor is dead. T
 
 ### 5.4 Simulator rollouts will need the policy's history copied too
 
-**Status:** `open` · 2026-11-11
+**Status:** `adopted`, done for the box jump on 2026-12-02 · 2026-11-11
+
+Done in `SimMppi.load` (`mppi/sim_mppi.py`): every observation history buffer is copied from the robot into its copies, and when a copy's observations are recomputed after its state was written (on loading, and after the residual's velocity correction) the newest frame is replaced, not followed by a second one.
 
 The box-push demo copies simulation state into planning worlds (entry 3.5). That is complete for the current policy, which sees no history. Once the policy has observation history or is recurrent, the history buffers or hidden state must be copied as well, or the planning worlds start with the wrong memory.
 
@@ -1353,3 +1355,134 @@ cpw noticed in the videos that the right hind leg looked lame. Measured over 64 
 - It still uses the simulator's full state (the twin starts from it) and the twin itself; so does every `sim_mppi` mode.
 - **Open:** the slide after a low-friction landing is still predicted 0.05 m short; the fit has no forgetting, so a change in the middle of a run is not followed yet; motor faults and a policy with history (cells 2 and 4 of 2.1) are not done.
 
+
+### 6.17 The first policy with history on the box jump: no gain, and a weaker jumper
+
+**Status:** `measured`, first version · 2026-12-02
+
+**What was run.** Task `Mjlab-BoxJump-Unitree-Go1-Agile-History`: the agile task with 25 steps (0.5 s) of history on every actor input except the command and the course (1207 inputs instead of 55), same seed, network, 4096 robots and 10,000 iterations (1 h 35 min). Checkpoint `logs/rsl_rl/go1_box_jump_agile_history/2026-12-02_11-11-52_hist25/model_9999.pt`. Residual data were collected again with this policy and the features retrained (`logs/mppi/jump_residual_features_history.pt`). Then the same cells as 6.16: gap 0.5 m, box 0.5 m to the side, 2 seeds × 32 robots, four planners.
+
+**Training.** It learned more slowly and ended slightly lower: 72% of episodes on the box after 2,000 iterations against 86%, 87% against 90% at the end (mean reward 16.0 against 17.8).
+
+**The copies are right.** With the true gravity and friction (and the true pull) in the copies, the landing point of this policy is predicted to 0.001 to 0.006 m rms, with and without a 12 N backward pull (`mppi/check_jump_prediction.py`, 256 robots). So the numbers below are the policy's, not an error in copying its history (5.4).
+
+**Success, %** (fixed / explicit / residual / true; no history → history):
+
+| Condition | No history | History |
+|---|---|---|
+| Gravity 7, friction 0.3 | 56 / 97 / 95 / 95 | 61 / 100 / 100 / 100 |
+| Gravity 12, friction 1.0 | 75 / 89 / 95 / 92 | 25 / 72 / 75 / 72 |
+| Gravity 7, friction 0.3, mass | 58 / 95 / 89 / 94 | 64 / 100 / 100 / 100 |
+| Gravity 12, friction 1.0, mass | 80 / 91 / 89 / 94 | 42 / 72 / 70 / 81 |
+| **These four pooled** | **67 / 93 / 92 / 94** | **48 / 86 / 86 / 88** |
+| All random, mass | 97 / 100 / 100 / 100 | 81 / 91 / 91 / 89 |
+| Nominal | 100 / 100 / 100 / 100 | 91 / 84 / 84 / 92 |
+| 12 N backward pull | 72 / 67 / 97 / 91 | 16 / 11 / 0 / 0 |
+| 9 N sideways pull | 73 / 75 / 91 / 89 | 81 / 75 / 86 / 84 |
+| 12 N sideways pull | 59 / 50 / 72 / 70 | 44 / 50 / 81 / 83 |
+| Two sideways pulls pooled | 66 / 63 / 81 / 80 | 63 / 63 / 84 / 84 |
+
+**What it shows.**
+
+- **Question 2, does history adapt by itself: not in this version.** With a fixed planner the policy with history is below the one without (48% against 67%).
+- **It is not a clean test of adaptation.** The policy with history is the weaker jumper at nominal dynamics too (84 to 92% against 100%). The loss is where the jump needs the most: gravity 12 and the backward pull. At gravity 7, friction 0.3 it is level or better.
+- **The planner's adaptation carries over to a second policy** with only the features retrained: 48% to 86%, again level with the true values; 63% to 84% on sideways pulls.
+- **Question 3, do they add up: not yet.** History plus residual (86%) is below no history plus residual (92%), 6 points, about two standard errors with 256 robots each.
+- **Backward pull:** the policy with history rarely reaches the box. The planners that model the pull then land short without falling (0% success, 6 to 8% fell), while the fixed planner tries and falls (16% success, 52% fell).
+- **Noise:** the evaluation ran twice by mistake, at the same seeds. Cells of 32 robots differed between the two runs by up to 13 points, and by 28 in one (explicit estimates under the backward pull), so the simulation is not repeatable at a fixed seed and single cells should not be compared. The table is the run that finished last in each cell.
+
+**Open (for cpw to pick).** A policy with history that jumps as well as the one without at nominal dynamics is needed before the two-by-two comparison says anything about adaptation. Options: train longer; a dedicated history encoder (a 1-D convolution over time, or an RMA-style adaptation module trained against the critic's true gravity and friction) instead of 1207 flat inputs to the same MLP; shorter history.
+
+### 6.18 Rapid motor adaptation (RMA) for the jump policy
+
+**Status:** `measured` · 2026-12-02
+
+**Why (cpw, 2026-12-02).** The first policy with history fed 1207 flat inputs to the same MLP with no help in reading them, and ended as a weaker jumper (6.17). Most legged-robot work that adapts through history supervises the reading of the history with values that only training has: teacher and student (Lee et al. 2020; Miki et al. 2022), RMA (Kumar et al. 2021; also used in Extreme Parkour), or an estimator trained alongside the policy (Ji et al. 2022; Walk These Ways; DreamWaQ). cpw chose RMA.
+
+**What is built** (`src/mjlab/tasks/box_jump/rma.py`, as in the paper unless said):
+
+- **Phase 1, PPO.** The base policy sees the same 55 current observations as the policy without history, plus a latent of 8 numbers. An encoder (MLP, 256 and 128 units) produces the latent from the true values of what the task randomizes, 42 numbers: gravity, foot friction, trunk mass, trunk centre of mass, and every motor's stiffness, damping and torque limit. Base policy and encoder are trained together. Task `Mjlab-BoxJump-Unitree-Go1-Agile-Rma-Teacher`; reward, critic, randomization, seed, robots and iterations as for the other two policies.
+- **Phase 2, regression** (`mppi/train_jump_adaptation.py`). An adaptation module estimates the latent from the last 25 steps (0.5 s, the paper's span) of what the robot senses and does, 48 numbers per step: each step embedded to 32 numbers, three 1-D convolutions over time, one linear layer. The robots are driven by the policy with the estimated latent, and the estimate is regressed on the encoder's latent at the same step. Only the module is trained. The paper's first convolution (kernel 8, stride 4, for 50 steps) is 5 and 2 here, for 25 steps.
+- **Deployed:** base policy plus adaptation module, task `Mjlab-BoxJump-Unitree-Go1-Agile-Rma`. The module runs at every policy step (the paper runs it at a tenth of the policy's rate on the robot's computer).
+- **In the planner:** nothing new. The copies already receive every history buffer (5.4); checked for this task, a copy's observations equal the robot's to 7e-5.
+
+**What to read from it.**
+
+- Phase 1 is itself the test of whether knowing the dynamics helps this policy: if the teacher does not jump better than the policy without history, the adaptation module cannot.
+- The latent is trained against gravity, friction, mass and motor values. This level is therefore told, in training, which kinds of change exist, like the planner's explicit estimates and unlike its residual. A pull is outside what it was trained on.
+- The two-by-two table's policy axis becomes "no adaptation module / adaptation module" instead of "history off / on".
+
+**Phase 1 (teacher).** Run `logs/rsl_rl/go1_box_jump_agile_rma/2026-12-02_16-13-49_rma_teacher`, 10,000 iterations, 1 h 28 min. Last 200 iterations, against the policy without history and the flat-history policy: episodes on the box 90.9% (90.4%, 87.4%), mean reward 19.1 (17.8, 16.0), fell over 0.33 (0.41, 0.54). It learned as fast as the policy without history (86% after 2,000 iterations). On the training average, knowing the true values is worth little; the difference is in the corners (below).
+
+**Phase 2 (adaptation module).** `uv run python -m mppi.train_jump_adaptation --checkpoint <teacher>/model_9999.pt`, 1,500 iterations of 24 steps with 4096 robots, 13 min; result `student.pt` in the teacher's folder. The module leaves 45% of the latent's variance unexplained (per latent: 24, 59, 70, 41, 44, 81, 19, 19%). The behaviour is the same anyway: with deterministic actions on the training distribution, 97.9% of episodes end on the box with the teacher's latent and 97.8% with the module's estimate. What the module does not recover has little effect on the actions.
+
+**Evaluation.** Residual data collected again with the deployed policy and the features retrained (`logs/mppi/jump_residual_features_rma.pt`), then the cells of 6.16 and 6.17: gap 0.5 m, box 0.5 m to the side, 2 seeds × 32 robots, four planners. Success, % (fixed / explicit / residual / true):
+
+| Condition | No history | RMA | Flat history |
+|---|---|---|---|
+| Gravity 7, friction 0.3 | 56 / 97 / 95 / 95 | 100 / 95 / 100 / 100 | 61 / 100 / 100 / 100 |
+| Gravity 12, friction 1.0 | 75 / 89 / 95 / 92 | 72 / 91 / 86 / 89 | 25 / 72 / 75 / 72 |
+| Gravity 7, friction 0.3, mass | 58 / 95 / 89 / 94 | 97 / 98 / 97 / 98 | 64 / 100 / 100 / 100 |
+| Gravity 12, friction 1.0, mass | 80 / 91 / 89 / 94 | 89 / 94 / 86 / 86 | 42 / 72 / 70 / 81 |
+| **These four pooled** | **67 / 93 / 92 / 94** | **89 / 95 / 92 / 93** | **48 / 86 / 86 / 88** |
+| All random, mass | 97 / 100 / 100 / 100 | 86 / 83 / 89 / 89 | 81 / 91 / 91 / 89 |
+| Nominal | 100 / 100 / 100 / 100 | 94 / 98 / 97 / 97 | 91 / 84 / 84 / 92 |
+| 12 N backward pull | 72 / 67 / 97 / 91 | 86 / 84 / 94 / 97 | 16 / 11 / 0 / 0 |
+| 9 N sideways pull | 73 / 75 / 91 / 89 | 69 / 67 / 88 / 88 | 81 / 75 / 86 / 84 |
+| 12 N sideways pull | 59 / 50 / 72 / 70 | 47 / 52 / 75 / 83 | 44 / 50 / 81 / 83 |
+| Two sideways pulls pooled | 66 / 63 / 81 / 80 | 58 / 59 / 81 / 85 | 63 / 63 / 84 / 84 |
+
+**Ablation: the latent held fixed.** The same checkpoint with the latent set to the encoder's output for the design dynamics (gravity 9.81, friction 1, design mass, centre of mass and motors), fixed planner, same cells and seeds. Not in the repository; it was a wrapper around `mppi.sim_mppi` that replaced `RmaStudent.latent` with
+
+```python
+factors = torch.ones(1, 42)
+factors[:, 3:6] = 0.0  # Centre-of-mass offset.
+latent = self.factor_encoder(self.factor_normalizer(factors)).expand(batch, -1)
+```
+
+| Condition | Module's latent | Latent held fixed |
+|---|---|---|
+| Gravity 7, friction 0.3 | 100 | 2 |
+| Gravity 12, friction 1.0 | 72 | 70 |
+| Gravity 7, friction 0.3, mass | 97 | 5 |
+| Gravity 12, friction 1.0, mass | 89 | 75 |
+| These four pooled | 89 | 38 |
+| Nominal | 94 | 94 |
+| 12 N backward pull | 86 | 95 |
+
+**What it shows.**
+
+- **Question 2, does a policy adapt by itself through history: yes, for the kinds of change it was trained on.** With a fixed planner, 89% against 67% without history under changed gravity, friction and mass. All of the gain is at gravity 7 with friction 0.3 (100% and 97% against 56% and 58%); at gravity 12 there is none.
+- **The adaptation module is the cause.** With the latent held fixed the policy almost never succeeds at gravity 7 and friction 0.3 (2% and 5%). The base policy depends on its latent, so it is not a robust policy that happens to cope.
+- **It does not adapt to a pull.** Sideways pulls: 58% against 66% without history, within noise. Backward pull: the latent held fixed does no worse than the module's (95% against 86%). The latent was trained against gravity, friction, mass and motor values and has no way to express a pull.
+- **Question 3, do the two levels add up: no, they overlap.** RMA with an adaptive planner reaches 92 to 95%, the same as an adaptive planner with the policy without history (92 to 94%), and 3 to 5 points above RMA alone. That gain is in one cell (gravity 12, friction 1.0: 72% to between 86% and 91%). Where both levels can adapt, either recovers most of the loss. Where only the planner's residual can (pulls), it does so under every policy: 81%, 81% and 84% on sideways pulls.
+- **Cost.** At nominal dynamics 94 to 98% against 100%, and 83 to 89% against 97 to 100% on the cell with everything random. The RMA policy is the better one in the corners and slightly the worse one in the middle of the training range in this evaluation, although its training numbers are the best of the three.
+- **Gravity 12 is the open cell.** The policy gains nothing there, and success stays near 90% with any planner and either policy.
+- **Noise** as in 6.17: 64 robots per cell, runs not repeatable at a fixed seed. Differences under about 10 points in one cell mean nothing.
+
+### 6.19 A compound change: the two levels add up
+
+**Status:** `measured` · 2026-12-03
+
+**Why.** In 6.18 the two levels overlap: on gravity, friction and mass either one recovers most of the loss, and on a pull only the planner does. No cell needed both. A change with one part the policy was trained on (gravity, friction) and one part it was not (a pull) could.
+
+**What was run.** Gravity 7, friction 0.3, plus a constant pull on the trunk; both policies (no history, RMA), four planners, gap 0.5 m, box 0.5 m to the side, 32 robots per seed. The pulls are small on purpose: at gravity 7 and friction 0.3 the feet hold about 27 N in all, and an earlier run with a 20 N backward pull gave 0% for every planner, true values included.
+
+Success, % (fixed / explicit / residual / true):
+
+| Gravity 7, friction 0.3, plus | Runs per cell | No history | RMA |
+|---|---|---|---|
+| 8 N sideways | 128 (4 seeds) | 16 / 59 / 82 / 88 | 45 / 52 / 98 / 99 |
+| 4 N sideways | 64 | 55 / 86 / 92 / 89 | 98 / 91 / 100 / 98 |
+| 6 N backward | 64 | 98 / 95 / 97 / 95 | 100 / 97 / 97 / 100 |
+
+**What it shows.**
+
+- **With 8 N sideways the two levels add up.** Neither adapts: 16%. Policy only (RMA, fixed planner): 45%. Planner only (no history, residual): 82%. Both: 98%. The step from planner only to both is 16 points with 128 runs each, 4.3 standard errors, and the planner given the true values shows the same step (88% to 99%).
+- **Each level takes the part it can.** The policy's latent covers gravity and friction and cannot express the pull (45% with a fixed planner, against 100% at gravity 7, friction 0.3 without the pull). The residual covers both parts under the policy without history, but not fully (82%, against 95% without the pull). With the RMA policy the residual has only the pull left.
+- **Explicit estimates do not help the RMA policy here** (52% against 45% with a fixed planner): the policy already handles gravity and friction, and the estimators cannot express the pull.
+- **4 N sideways is too small** to need the planner: RMA with a fixed planner reaches 98%.
+- **6 N backward shows nothing:** every cell is at 95% or more, the baseline included. A backward pull offsets the overshoot that low gravity and friction cause.
+- **This revises 6.18's answer to question 3:** the levels overlap on a change of one kind and add up on a compound change of which the policy was trained on one part. One compound condition so far.
+
+**Videos** (`logs/mppi/`, two-by-two: rows no history and RMA, columns fixed and residual planner, one robot per panel, the cell's success rate in each label): `demo_g7_mu03_2x2.mp4` (gravity 7, friction 0.3), `demo_side12_2x2.mp4` (12 N sideways pull at nominal gravity and friction), `demo_g7_mu03_side8_2x2.mp4` (the compound change). Each panel was re-recorded at the next seed until its robot showed the outcome meant for that cell, so the panels are picked; the labels carry the rates.

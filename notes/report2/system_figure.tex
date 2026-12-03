@@ -1,0 +1,53 @@
+% System figure for the second preliminary report: the planner, the jump
+% policy, the robot and the two parts that adapt online (shaded).
+%
+% The picture only: \resizebox{\textwidth}{!}{\input{system_figure}}.
+% It is 17.5 cm wide and about 4.0 cm high. All coordinates are in cm.
+\begin{tikzpicture}[
+    x=1cm, y=1cm,
+    font=\footnotesize,
+    box/.style={draw=black!75, line width=0.6pt, rounded corners=2pt,
+      align=center, inner sep=2pt},
+    adapts/.style={fill=orange!25},
+    flow/.style={-latex, draw=black!75, line width=0.6pt, rounded corners=2pt},
+    lab/.style={font=\scriptsize, text=black!80, align=center, inner sep=1.5pt},
+  ]
+  % The rollouts: copies of the robot, driven by the policy, plus the residual.
+  \draw[black!50, line width=0.5pt, rounded corners=3pt] (2.3, 0) rectangle (7.8, 1.5);
+  \node[lab, anchor=north west] at (2.42, 1.42) {Rollouts: 256 copies per robot};
+  \node at (5.025, 0.545) {$+$};
+
+  % Boxes. The upper row is the control chain, left to right.
+  \node[box, minimum width=1.9cm, minimum height=1.2cm] (course) at (0.95, 2.7) {\textbf{Course}\\run-up, gap,\\landing box};
+  \node[box, minimum width=3.6cm, minimum height=1.2cm] (mppi) at (4.65, 2.7) {\textbf{MPPI}\\sampled command plans,\\2 s ahead};
+  \node[box, adapts, minimum width=3.3cm, minimum height=1.2cm] (policy) at (11.55, 2.7) {\textbf{Jump policy (PPO)}\\reinforcement learning,\\with observation history};
+  \node[box, minimum width=2.5cm, minimum height=1.2cm] (robot) at (16.25, 2.7) {\textbf{Go1 robot}\\in MuJoCo Warp};
+  \node[box, minimum width=2.4cm, minimum height=0.85cm] (copies) at (3.6, 0.545) {\textbf{Same policy}\\in nominal simulator};
+  \node[box, adapts, minimum width=2.4cm, minimum height=0.85cm] (residual) at (6.45, 0.545) {\textbf{Residual} $\Phi(x)\,a$\\fitted online};
+  \node[box, adapts, minimum width=3cm, minimum height=0.85cm] (fit) at (11.55, 0.545) {\textbf{Least squares}\\against a nominal twin};
+  \node[box, minimum width=1.6cm, minimum height=0.85cm] (change) at (16.7, 0.545) {\textbf{Dynamics}\\changed};
+
+  % Arrows.
+  \draw[flow] (1.9, 2.7) -- (2.85, 2.7);
+  \draw[flow] (6.45, 2.7) -- (9.9, 2.7);
+  \draw[flow] (13.2, 2.92) -- (15, 2.92);
+  \draw[flow] (15, 2.48) -- (13.2, 2.48);
+  \draw[flow] (4.0, 2.1) -- (4.0, 1.5);
+  \draw[flow] (6.1, 1.5) -- (6.1, 2.1);
+  \draw[flow] (16.25, 3.3) -- (16.25, 3.65) -- (5.05, 3.65) -- (5.05, 3.3);
+  \draw[flow] (15.5, 2.1) -- (15.5, 0.545) -- (13.05, 0.545);
+  \draw[flow] (10.05, 0.545) -- (7.65, 0.545);
+  \draw[flow] (16.7, 0.97) -- (16.7, 2.1);
+
+  % Arrow labels.
+  \node[lab, anchor=south] at (2.375, 2.75) {goal};
+  \node[lab, anchor=south] at (8.175, 2.75) {commands};
+  \node[lab, anchor=north] at (8.175, 2.65) {$v_x,\ v_y,\ \omega_z$,\\take-off, $v_z$};
+  \node[lab, anchor=south] at (14.1, 2.97) {joint targets\\50 Hz};
+  \node[lab, anchor=north] at (14.1, 2.43) {observations};
+  \node[lab, anchor=east] at (3.92, 1.8) {sampled plans};
+  \node[lab, anchor=west] at (6.18, 1.8) {costs};
+  \node[lab, anchor=south] at (10.65, 3.68) {full robot state, copied into every rollout; replan every 0.1 s};
+  \node[lab, anchor=south] at (8.85, 0.595) {coefficients $a$\\every step};
+  \node[lab, anchor=south] at (14.275, 0.595) {state, action,\\next velocity};
+\end{tikzpicture}

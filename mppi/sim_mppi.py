@@ -44,6 +44,7 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.sensor import ContactSensor
 from mjlab.tasks.box_jump.mdp import JumpCommand, JumpPhase
 from mjlab.tasks.box_jump.mdp import physics_change as PhysicsChange
+from mjlab.utils.buffers.circular_buffer import CircularBuffer
 from mjlab.viewer.debug_visualizer import DebugVisualizer
 from mppi.jump_planner import (
   NOMINAL_GRAVITY,
@@ -66,6 +67,17 @@ TASK_ID = "Mjlab-BoxJump-Unitree-Go1-Robust"
 MODES = ("nominal", "online", "residual", "oracle")
 GOAL_COLOR = (0.30, 1.00, 0.85, 0.35)
 MAX_SAMPLE_SEGMENTS = 6000  # Drawn segments of sampled paths per frame.
+
+
+def observation_histories(env: ManagerBasedRlEnv) -> dict[str, CircularBuffer]:
+  """The history buffer of every observation term that has one. Empty for a
+  policy that sees only the current step."""
+  groups = env.observation_manager._group_obs_term_history_buffer  # noqa: SLF001
+  return {
+    f"{group}/{term}": buffer
+    for group, terms in groups.items()
+    for term, buffer in terms.items()
+  }
 
 
 @dataclass(kw_only=True)
@@ -135,6 +147,7 @@ class SimMppi:
     self.physics = change
     self.robot = self.env.scene["robot"]
     self.feet = self.env.scene["feet_ground_contact"]
+    self.histories = observation_histories(self.env)
     self.residual: OnlineResidual | None = None
     """If set, added to every copy's motion with the coefficients of its robot."""
     self.dev = self.env.device
@@ -220,7 +233,9 @@ class SimMppi:
   def load(
     self, real: ManagerBasedRlEnv, gravity: torch.Tensor, friction: torch.Tensor
   ):
-    """Copy every robot's state into its copies, with the believed physics."""
+    """Copy every robot's state into its copies, with the believed physics.
+
+    The state includes what the policy remembers: its observation history."""
     pd, rd = self.env.sim.data, real.sim.data
     for name in ("qpos", "qvel", "ctrl", "act", "qacc_warmstart"):
       dst, src = getattr(pd, name, None), getattr(rd, name, None)
@@ -236,6 +251,12 @@ class SimMppi:
     real_cmd = real.command_manager.get_term("jump")
     assert isinstance(real_cmd, JumpCommand)
     self.cmd.copy_state(real_cmd, self.src, self.all)
+    for name, theirs in observation_histories(real).items():
+      ours = self.histories[name]
+      # Oldest frame first, so the newest is the last slot.
+      ours._buffer = theirs.buffer.transpose(0, 1)[:, self.src].contiguous()  # noqa: SLF001
+      ours._pointer = ours.max_length - 1  # noqa: SLF001
+      ours._num_pushes[:] = theirs._num_pushes[self.src]  # noqa: SLF001
     self.physics.gravity[:] = gravity[self.src]
     self.physics.friction[:] = friction[self.src]
     self.physics._write(self.all)  # noqa: SLF001
@@ -244,9 +265,15 @@ class SimMppi:
   def _refresh(self) -> None:
     """Derived quantities and observations of the state just written. Without
     this the policy's first action would come from the observation cached at
-    the end of the last rollout."""
+    the end of the last rollout.
+
+    The newest frame of every observation history is of this same step, from
+    before the state was written: it is replaced, not followed by another."""
     self.env.sim.forward()
     self.env.sim.sense()
+    for buffer in self.histories.values():
+      buffer._pointer = (buffer._pointer - 1) % buffer.max_length  # noqa: SLF001
+      buffer._num_pushes.sub_(1).clamp_(min=0)  # noqa: SLF001
     self.env.observation_manager.compute(update_history=True)
 
   def step(self, obs) -> Any:
@@ -415,6 +442,15 @@ class PhysicsEstimators:
     )
 
 
+# What the planner's copies run, as the videos name it.
+MODE_LABELS = {
+  "nominal": "nominal, fixed",
+  "online": "explicit estimates",
+  "residual": "nominal + learned residual",
+  "oracle": "true",
+}
+
+
 def run_mode(
   mode, env, vec, policy, planner: SimMppi, args, fitter: ResidualFitter | None = None
 ) -> dict[str, np.ndarray]:
@@ -486,7 +522,7 @@ def run_mode(
     )()
   hud = Hud(
     "Box jump, MPPI with simulator rollouts",
-    f"Gravity and friction: {mode}",
+    f"Planner's physics: {MODE_LABELS[mode]}",
     [
       ("Sampled rollouts (light = low cost)", "ramp"),
       ("Plan being followed", PLAN_COLOR),
@@ -552,6 +588,9 @@ def run_mode(
           ("Gravity", f"{change.gravity[shown]:5.2f} (planner {g[shown]:5.2f})"),
           ("Friction", f"{change.friction[shown]:4.2f} (planner {mu[shown]:4.2f})"),
         ]
+        if args.pull is not None:
+          pull = " ".join(f"{f:g}" for f in args.pull)
+          readouts.append(("Pull", f"{pull} N" + (" (known)" * (mode == "oracle"))))
         video.add_image(hud.draw(env.render(), readouts))  # type: ignore[arg-type]
   success = (cmd.success & ~fell).cpu().numpy()
   print(
