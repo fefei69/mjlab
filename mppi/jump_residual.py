@@ -73,9 +73,13 @@ class OnlineResidual:
     num_robots: int,
     strength: float = 1.0,
     joints: bool = True,
+    forgetting: float = 1.0,
   ) -> None:
     self.features = features
     self.strength = strength
+    self.forgetting = forgetting
+    """What a measurement's weight is multiplied by at each later one: 1 keeps
+    every measurement, less follows a change. 1 - 1/n remembers about n steps."""
     self.joints = joints
     """Whether the correction moves the joints too, or the trunk alone."""
     p, dev = features.num_coef, features.out_scale.device
@@ -109,8 +113,9 @@ class OnlineResidual:
     y = scaled(self.features, to_trunk(start.quat, acc))
     w = use[:, None].float() * ROW_WEIGHT.to(y)  # (N, 18).
     weighted = phi * w[..., None]
-    self._gram += weighted.transpose(-1, -2) @ phi
-    self._rhs += (weighted * y[..., None]).sum(dim=1)
+    keep = torch.where(use, self.forgetting, 1.0)
+    self._gram = keep[:, None, None] * self._gram + weighted.transpose(-1, -2) @ phi
+    self._rhs = keep[:, None] * self._rhs + (weighted * y[..., None]).sum(dim=1)
     self.steps += use.long()
     self.coef = torch.linalg.solve(self._gram + self.strength * self._eye, self._rhs)
 

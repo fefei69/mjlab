@@ -1554,3 +1554,41 @@ Success, % (fixed / explicit / residual / true; 64 runs per cell, 128 for RMA an
 - **So "the planner covers what training left out" holds in some cases and not in general.** It held for the pull under the RMA policy of 6.19 (0% to 97%) and for the upward force here; it did not for a 20 N sideways pull, where the residual did not help.
 
 **Not done.** One seed per policy; why the sideways pull at nominal gravity stays hard while the compound cells at gravity 7 reach 98%; why the residual planner lowers success on the compound cells and at 20 N sideways; a motor fault.
+
+### 6.21 A change mid run-up: success against how late it comes
+
+**Status:** `measured` · 2026-12-04
+
+**Why.** cpw's reason for adapting at both levels is that the robot then adapts faster, perhaps better. The test: gravity and friction change once during the run-up, a distance d before the edge; the later the change, the less time to adapt. Expected: the baseline that adapts at neither level fails at larger d than the method that adapts at both.
+
+**What was run.** The run starts nominal and changes to gravity 7, friction 0.3 at d metres before the edge (`mppi.sim_mppi --no-constant-physics --change-before d`), d from 3.0 to 0.0 m. Policy without history and RMA policy, four planners, gap 0.5 m, box 0.5 m to the side, 2 seeds of 32 robots: 64 runs per cell. Both policies trained with such changes (probability 0.6, 0.5 to 3.5 m before the edge). Results in `logs/mppi/change_distance/`, figure `logs/mppi/change_distance.pdf` (`mppi/plot_change_distance.py`).
+
+The planner's residual kept every measurement since the start with equal weight, which a change mid-run dilutes with what came before it. It now has a forgetting factor (`--residual-forgetting`, default 1: as before). These runs use 0.96, which remembers about 25 steps (0.5 s), the length of the RMA policy's history; set beforehand, not tuned.
+
+**How much time d leaves.** Measured on one run (RMA, constant gravity 7 and friction 0.3): the robot runs at about 2.4 m/s before the jump, the planner stops re-planning 0.45 m before the edge (the jump is committed), and the feet leave the box about 0.2 m before the edge. So the planner has about (d - 0.45) / 2.4 s: 1.06 s at 3.0 m, 0.65 s at 2.0, 0.44 s at 1.5, 0.23 s at 1.0, 0.13 s at 0.75, none from 0.5 down. At 0.25 m the change comes during the push-off and at 0.0 m in flight.
+
+Success, % (fixed / explicit / residual / true):
+
+| d, m | No history | RMA |
+|---|---|---|
+| 3.0 | 83 / 92 / 86 / 98 | 98 / 98 / 97 / 98 |
+| 2.0 | 72 / 88 / 80 / 98 | 98 / 97 / 100 / 100 |
+| 1.5 | 73 / 92 / 70 / 100 | 97 / 98 / 98 / 91 |
+| 1.0 | 66 / 78 / 64 / 94 | 92 / 95 / 86 / 94 |
+| 0.75 | 73 / 72 / 73 / 84 | 75 / 72 / 69 / 81 |
+| 0.5 | 77 / 88 / 88 / 86 | 84 / 81 / 77 / 83 |
+| 0.25 | 94 / 94 / 92 / 86 | 95 / 94 / 94 / 92 |
+| 0.0 | 100 / 98 / 100 / 100 | 98 / 97 / 94 / 100 |
+
+**What it shows.**
+
+- **Three regimes, set by when the jump is committed.** With 0.23 s or more before the commitment (d of 1.0 m and up) adapting pays: the baseline is at 66 to 83%, the RMA policy alone at 92 to 98%. With 0.13 s or less (d of 0.5 and 0.75 m) nothing recovers: every method is between 69 and 88%, and the RMA policy alone is 5 ± 5 points above the baseline over the two distances. After the commitment (0.25 and 0.0 m) the change does no harm: the baseline is at 94 and 100%.
+- **What fails is a take-off in the changed physics,** not the flight or the landing in it: a change that comes in flight costs nothing.
+- **The baseline does not fail "earlier".** It does not adapt, so the time left does not matter to it; it is low wherever the take-off is in the changed physics and recovers where it is not.
+- **Both levels are not faster than the policy alone.** At every d the RMA policy with an adapting planner is within the noise of the RMA policy with the fixed planner (differences from -8 to +6 points, standard errors 2 to 8). The policy's level takes the whole gain here, as in 6.18: this change is one it was trained on.
+- **The planner alone adapts as fast when told the true values** (94 to 100% for d of 1.0 m and up), and at 0.75 m it is the only thing above the baseline at all (84% against 73%, 11 ± 7). With its own explicit estimates it is slower: 78% at 1.0 m; its gravity estimate has reached 7.0 at the commitment for d of 1.0 m and up, and has not at 0.75 m (8.1 and 9.6).
+- **The residual with forgetting barely adapts:** under the policy without history it is within 8 points of the baseline at every d (86 / 80 / 70 / 64% at 3.0 to 1.0 m), where it reached 95% with constant physics and no forgetting. Whether 25 steps is too short a memory or one second too little data either way is not known.
+
+**Reading.** The hypothesis is not supported for this change. The time to adapt matters (the window just before the commitment is where every method drops), but the second level does not shorten it: the policy adapts within about 0.2 s by itself. This is 6.18's overlap again, seen in time. A change the policy cannot handle (a pull, 6.19) switched on mid-run is where the planner's speed would decide the outcome; that needs a residual that adapts within a second, which the one here does not.
+
+**Not done.** Other forgetting factors; a pull or a compound change switched on mid-run; the commitment point measured over many runs (one here); more runs at 0.5 and 0.75 m, where the two seeds differed by up to 25 points in a cell.

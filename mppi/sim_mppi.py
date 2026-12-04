@@ -61,6 +61,7 @@ from mppi.run_box_jump import (
   load_policy,
   make_env,
 )
+from mppi.scene_export import SceneRecorder, foot_site_ids
 from mppi.viz import PLAN_COLOR, TRAIL_COLOR, Hud, cost_colors, draw_polyline
 
 TASK_ID = "Mjlab-BoxJump-Unitree-Go1-Robust"
@@ -192,6 +193,10 @@ class SimMppi:
     )
     self.paths: torch.Tensor | None = None  # (N, K, H, 3) trunk positions.
     self.costs: torch.Tensor | None = None  # (N, K).
+    # For recordings: the feet's paths of the last rollout, if asked for.
+    self.foot_sites = foot_site_ids(self.env)
+    self.keep_foot_paths = False
+    self.foot_paths: torch.Tensor | None = None  # (N, K, H, 4, 3).
 
   # Commands of a plan.
 
@@ -305,7 +310,7 @@ class SimMppi:
     x0, x1, y0, y1 = self.goal
     fell = torch.zeros(n * k, dtype=torch.bool, device=self.dev)
     cost = torch.zeros(n * k, device=self.dev)
-    paths = []
+    paths, foot_paths = [], []
     inf = torch.full((n * k,), torch.inf, device=self.dev)
     dist = torch.zeros(n * k, device=self.dev)
     for h in range(self.steps):
@@ -320,6 +325,9 @@ class SimMppi:
       dist = (dx.square() + dy.square()).sqrt()
       cost += self.dt * (cfg.w_goal * dist + cfg.w_fall * fell.float())
       paths.append(pos.clone())
+      if self.keep_foot_paths:
+        feet = self.robot.data.site_pos_w[:, self.foot_sites]
+        foot_paths.append(feet - self.env.scene.env_origins[:, None])
     speed = self.robot.data.root_link_lin_vel_w[:, :2].square().sum(-1)
     cost += cfg.w_terminal * dist + cfg.w_stop * (dist == 0).float() * speed
     nk = cfg.num_knots
@@ -328,6 +336,8 @@ class SimMppi:
       cost += cfg.w_smooth * knots.diff(dim=-1).square().sum(-1)
     cost = cost.reshape(n, k)
     paths = torch.stack(paths, 1).reshape(n, k, self.steps, 3)
+    if self.keep_foot_paths:
+      self.foot_paths = torch.stack(foot_paths, 1).reshape(n, k, self.steps, 4, 3)
     return cost, paths
 
   def plan(
@@ -520,6 +530,8 @@ def run_mode(
     env.manager_visualizers["jump_overlay"] = type(
       "Overlay", (), {"debug_vis": staticmethod(draw)}
     )()
+  recorder = SceneRecorder(env, shown, dt) if args.export else None
+  planner.keep_foot_paths = recorder is not None
   hud = Hud(
     "Box jump, MPPI with simulator rollouts",
     f"Planner's physics: {MODE_LABELS[mode]}",
@@ -558,11 +570,20 @@ def run_mode(
         mu_takeoff = torch.where(running, mu, mu_takeoff)
         torch.cuda.synchronize()
         plan_ms.append(1000 * (time.perf_counter() - start))
-        if args.video and planner.paths is not None and planner.costs is not None:
+        if (
+          (args.video or recorder is not None)
+          and planner.paths is not None
+          and planner.costs is not None
+        ):
           pick = torch.randperm(planner.k)[: args.samples_shown]
-          view["samples"] = planner.paths[shown, pick].cpu().numpy()
-          view["costs"] = planner.costs[shown, pick].cpu().numpy()
-          view["path"] = planner.predict(env, g, mu)[shown].cpu().numpy()
+          samples, costs = planner.paths[shown, pick], planner.costs[shown, pick]
+          path = planner.predict(env, g, mu)[shown]
+          view["samples"] = samples.cpu().numpy()
+          view["costs"] = costs.cpu().numpy()
+          view["path"] = path.cpu().numpy()
+          if recorder is not None and bool(running[shown]):
+            assert planner.foot_paths is not None
+            recorder.plan(samples, costs, path, planner.foot_paths[shown, 0])
       if not bool(running[shown]):
         view["samples"] = view["costs"] = None
       vx, vy, wz, jump, vz = planner.command_at(planner.mean, t - plan_t)
@@ -579,6 +600,17 @@ def run_mode(
         obs, *_ = vec.step(action)
       fell |= cmd.position()[:, 2] < -0.1
       trail.append(robot.data.root_link_pos_w[shown].cpu().numpy())
+      if recorder is not None:
+        recorder.frame(
+          samples_on=view["samples"] is not None,
+          time=t,
+          phase=float(cmd.phase[shown]),
+          speed=float(robot.data.root_link_lin_vel_b[shown, 0]),
+          gravity=float(change.gravity[shown]),
+          friction=float(change.friction[shown]),
+          planner_gravity=float(g[shown]),
+          planner_friction=float(mu[shown]),
+        )
       if video is not None:
         readouts = [
           ("Time", f"{t:4.1f} s"),
@@ -593,6 +625,15 @@ def run_mode(
           readouts.append(("Pull", f"{pull} N" + (" (known)" * (mode == "oracle"))))
         video.add_image(hud.draw(env.render(), readouts))  # type: ignore[arg-type]
   success = (cmd.success & ~fell).cpu().numpy()
+  if recorder is not None:
+    recorder.save(
+      args.export.with_name(f"{args.export.stem}_{mode}.npz"),
+      mode=mode,
+      success=bool(success[shown]),
+      pull=np.array(args.pull if args.pull is not None else (0.0, 0.0, 0.0)),
+      goal=np.array(planner.goal) + origin[[0, 0, 1, 1]],
+    )
+    planner.keep_foot_paths = False
   print(
     f"[sim-mppi] {mode:8s} success {success.mean():6.1%}  fell"
     f" {fell.float().mean():6.1%}  planning {np.median(plan_ms):6.0f} ms per re-plan"
@@ -619,6 +660,13 @@ def main() -> None:
     type=Path,
     default=Path("logs/mppi/jump_residual_features.pt"),
     help="Learned features of the residual, for the residual mode.",
+  )
+  p.add_argument(
+    "--residual-forgetting",
+    type=float,
+    default=1.0,
+    help="Weight kept by the residual's measurements per step; below 1 it"
+    " follows a change mid-run (0.96 remembers about 25 steps).",
   )
   p.add_argument(
     "--trunk-mass", type=float, nargs=2, default=None, help="Range of scales."
@@ -662,6 +710,12 @@ def main() -> None:
   p.add_argument("--video-robot", type=int, default=0, help="Which robot to record.")
   p.add_argument("--samples-shown", type=int, default=256)
   p.add_argument("--out", type=Path, default=Path("logs/mppi/sim_mppi.mp4"))
+  p.add_argument(
+    "--export",
+    type=Path,
+    default=None,
+    help="Record --video-robot's run for offline rendering (mppi/blender_scene.py).",
+  )
   p.add_argument("--save", type=Path, default=None)
   p.add_argument("--device", default="cuda:0")
   p.add_argument("--seed", type=int, default=0)
@@ -683,7 +737,9 @@ def main() -> None:
   fitter = None
   if "residual" in args.modes:
     features = JumpResidualFeatures.load(args.features, args.device)
-    fitter = ResidualFitter(args, env, policy, features)
+    fitter = ResidualFitter(
+      args, env, policy, features, forgetting=args.residual_forgetting
+    )
   results = {
     m: run_mode(m, env, vec, policy, planner, args, fitter) for m in args.modes
   }
