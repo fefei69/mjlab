@@ -1485,4 +1485,72 @@ Success, % (fixed / explicit / residual / true):
 - **6 N backward shows nothing:** every cell is at 95% or more, the baseline included. A backward pull offsets the overshoot that low gravity and friction cause.
 - **This revises 6.18's answer to question 3:** the levels overlap on a change of one kind and add up on a compound change of which the policy was trained on one part. One compound condition so far.
 
+**Sweep: is the step from "planner only" to "both" there elsewhere?** (2026-12-03, 64 runs per cell; fixed / explicit / residual / true.)
+
+| Condition | No history | RMA | RMA minus no history, residual planner |
+|---|---|---|---|
+| Gravity 7, friction 0.3, 4 N sideways | 55 / 86 / 92 / 89 | 98 / 91 / 100 / 98 | +8 ± 3 |
+| ... 6 N sideways | 22 / 81 / 89 / 92 | 95 / 84 / 98 / 98 | +9 ± 4 |
+| ... 8 N sideways (128 runs) | 16 / 59 / 82 / 88 | 45 / 52 / 98 / 99 | +16 ± 4 |
+| ... 10 N sideways | 5 / 20 / 80 / 78 | 0 / 5 / 97 / 94 | +17 ± 6 |
+| Gravity 7, friction 0.3, mass, 8 N sideways | 16 / 67 / 94 / 92 | 53 / 59 / 95 / 100 | +2 ± 4 |
+| Gravity 12, friction 1.0, 12 N sideways (control) | 30 / 45 / 78 / 56 | 28 / 55 / 88 / 89 | +9 ± 7 |
+
+- **Over the pull sizes the step is there every time and grows with the pull.** With the residual planner the policy without history falls from 92% to 80% as the pull goes from 4 to 10 N; the RMA policy stays at 97% or more.
+- **At 10 N the policy alone is at 0%** (RMA with a fixed planner), the planner alone at 80%, both at 97%: the plainest case that both are needed.
+- **With a mass change added there is no step** (94% against 95%). The policy without history with the residual planner does better here than without the mass change (94% against 82%); the trunk is heavier on average, so the same pull is a smaller part of what the feet hold. Not checked further.
+- **The control does not settle it.** At gravity 12 the RMA policy gains nothing by itself (6.18), so if the step comes from the policy taking the part it was trained on, there should be none here. With the residual planner the step is 9 ± 7 points, which is neither there nor absent; with the true values it is 33 points, because the policy without history does badly with that planner in this cell (56%, below its 78% with the residual). The explanation in "each level takes the part it can" above is therefore supported at gravity 7, friction 0.3 and open elsewhere.
+
 **Videos** (`logs/mppi/`, two-by-two: rows no history and RMA, columns fixed and residual planner, one robot per panel, the cell's success rate in each label): `demo_g7_mu03_2x2.mp4` (gravity 7, friction 0.3), `demo_side12_2x2.mp4` (12 N sideways pull at nominal gravity and friction), `demo_g7_mu03_side8_2x2.mp4` (the compound change). Each panel was re-recorded at the next seed until its robot showed the outcome meant for that cell, so the panels are picked; the labels carry the rates.
+
+### 6.20 RMA with the pull randomized in training
+
+**Status:** `measured` · 2026-12-03
+
+**Why.** cpw's question after 6.19: for this task, would randomizing more in training be enough by itself? The pull is the one change that 6.18 and 6.19 found the policy cannot handle, and it was never in training. If the policy is trained with it, is the planner's level still needed?
+
+**What was run.** Tasks `Mjlab-BoxJump-Unitree-Go1-Agile-Rma-Pull-Teacher` and `...-Rma-Pull`: the RMA tasks of 6.18 plus a constant horizontal force on the trunk, drawn at each reset, any direction, 0 to 15 N (event `dr_pull`), seen by the critic and by the teacher's encoder (45 true values instead of 42). Same seed, 4096 robots, 10,000 iterations; 1 h 31 min. Run `logs/rsl_rl/go1_box_jump_agile_rma_pull/2026-12-03_18-58-02_rma_pull_teacher`, deployed policy `student.pt` next to it, residual features `logs/mppi/jump_residual_features_rma_pull.pt` (collected with this policy; the collection has no pull, as before). Evaluations drop every `dr_*` event, so a cell has only the pull that the cell names.
+
+Training: 90.3% of episodes on the box over the last 50 iterations (RMA 91.2%). Phase 2: student 97.8% against teacher 97.9%; 41% of the latent's variance unexplained (RMA 45%).
+
+Success, % (fixed / explicit / residual / true; 64 runs per cell, 128 for RMA and no history at 8 N):
+
+| Condition | No history | RMA | RMA, pull in training |
+|---|---|---|---|
+| Gravity 7, friction 0.3, 8 N sideways | 16 / 59 / 82 / 88 | 45 / 52 / 98 / 99 | 100 / 98 / 84 / 100 |
+| Gravity 7, friction 0.3, 10 N sideways | 5 / 20 / 80 / 78 | 0 / 5 / 97 / 94 | 98 / 98 / 86 / 100 |
+| 9 N sideways | 73 / 75 / 91 / 89 | 69 / 67 / 88 / 88 | 84 / 80 / 77 / 84 |
+| 12 N sideways | 59 / 50 / 72 / 70 | 47 / 52 / 75 / 83 | 69 / 66 / 84 / 77 |
+| 12 N backward | 72 / 67 / 97 / 91 | 86 / 84 / 94 / 97 | 88 / 98 / 98 / 95 |
+| Nominal | 100 / 100 / 100 / 100 | 94 / 98 / 97 / 97 | 88 / 92 / 97 / 91 |
+| Gravity 7, friction 0.3 | 56 / 97 / 95 / 95 | 100 / 95 / 100 / 100 | 100 / 100 / 100 / 100 |
+| Gravity 12, friction 1.0 | 75 / 89 / 95 / 92 | 72 / 91 / 86 / 89 | 72 / 81 / 83 / 77 |
+| Gravity 7, friction 0.3, mass | 58 / 95 / 89 / 94 | 97 / 98 / 97 / 98 | 100 / 100 / 98 / 100 |
+| Gravity 12, friction 1.0, mass | 80 / 91 / 89 / 94 | 89 / 94 / 86 / 86 | 80 / 89 / 83 / 84 |
+| Gravity, friction, mass all random | 97 / 100 / 100 / 100 | 86 / 83 / 89 / 89 | 91 / 94 / 92 / 97 |
+
+**What it shows.**
+
+- **On the compound change, yes: training with the pull is enough.** With a fixed planner the policy goes from 45% to 100% at 8 N and from 0% to 98% at 10 N. The case of 6.19 where both levels were needed (policy alone 0%, planner alone 80%, both 97%) is solved by the policy alone once the pull is in its training.
+- **There the residual planner now costs success:** 84% and 86% against 100% and 98% with the fixed planner (16 ± 5 and 12 ± 5 points). The planner given the true values does not (100%). A residual that corrects for a change the policy already handles is the likely cause; not checked.
+- **On a pull at nominal gravity and friction, not fully.** Sideways, fixed planner: 84% at 9 N and 69% at 12 N, up from 69% and 47% (16 ± 7 and 22 ± 9 points), though both are inside the 0 to 15 N of training. At 12 N the residual planner still adds 16 ± 7 points (84%); at 9 N it does not (77%). 12 N backward: 88% alone, 98% with the residual planner (11 ± 4).
+- **Gravity 12 is unchanged** (72% and 80% with a fixed planner), as expected: the pull has nothing to do with it.
+- **Nominal with a fixed planner is 88%**, against 94% for RMA and 100% without history: each thing added to training has cost a few points here, though 88 against 94 is 6 ± 5 on 64 runs.
+
+**Reading.** For a change that can be named and simulated in advance, randomizing it in training moves it from the planner's level to the policy's, and the two levels then overlap again as in 6.18. What 6.19 showed is therefore about changes that were not in training: the planner's level is what covers those. That holds for any policy, since some change is always left out, but it means the argument for two levels is "the planner covers what training did not anticipate", not "some changes need both in principle". Two things keep the planner useful even inside the trained range here: the 12 N pulls at nominal gravity (69% to 84%, 88% to 98%) and the nominal case (88% to 97%).
+
+**Changes left out of this policy's training too** (2026-12-04; the pull-randomized policy only, 64 runs per cell; fixed / explicit / residual / true). Pulls above the 15 N of training, and vertical forces on the trunk, which training never had.
+
+| Condition | Success, % | Residual minus fixed | True minus fixed |
+|---|---|---|---|
+| 20 N sideways | 47 / 50 / 36 / 62 | -11 ± 9 | +16 ± 9 |
+| 20 N backward | 92 / 84 / 89 / 92 | -3 ± 5 | 0 ± 5 |
+| Gravity 7, friction 0.3, 15 N downward | 95 / 100 / 98 / 98 | +3 ± 3 | +3 ± 3 |
+| Gravity 7, friction 0.3, 15 N upward | 80 / 94 / 100 / 95 | +20 ± 5 | +16 ± 6 |
+
+- **One of the four shows the planner covering what training left out:** with 15 N upward the policy alone is at 80% and every adapting planner brings it to 94% or more (residual 100%). An upward force on the trunk acts much like a gravity below the 7 of training, which is why the explicit gravity estimate helps too.
+- **Two have no room:** the policy alone handles 20 N backward (92%) and 15 N downward (95%), though neither was in training.
+- **One is covered by neither level:** at 20 N sideways the policy alone is at 47% and the residual planner at 36%; even the planner with the true pull reaches only 62%. Robots fall in 16 to 28% of runs here except with the true pull (9%).
+- **So "the planner covers what training left out" holds in some cases and not in general.** It held for the pull under the RMA policy of 6.19 (0% to 97%) and for the upward force here; it did not for a 20 N sideways pull, where the residual did not help.
+
+**Not done.** One seed per policy; why the sideways pull at nominal gravity stays hard while the compound cells at gravity 7 reach 98%; why the residual planner lowers success on the compound cells and at 20 N sideways; a motor fault.

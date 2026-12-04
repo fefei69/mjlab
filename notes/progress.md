@@ -24,12 +24,18 @@ Still to set: the deadline and checkpoint dates.
 
 ## Log
 
+### 2026-12-04
+
+- **The pull-randomized RMA policy on changes its training did not have** ([ideas.md](ideas.md), 6.20), 64 runs per cell, fixed / explicit / residual / true: 20 N sideways 47 / 50 / 36 / 62%; 20 N backward 92 / 84 / 89 / 92%; gravity 7, friction 0.3 plus 15 N downward 95 / 100 / 98 / 98%, plus 15 N upward 80 / 94 / 100 / 95%. The planner covers the upward force (+20 ± 5 with the residual), has no room on two cells, and does not cover the 20 N sideways pull (residual below fixed). So "the planner covers what training left out" holds in some cases, not in general. Not yet in the report.
+
 ### 2026-12-03
 
 - **Final-demo videos** (`logs/mppi/`, two-by-two: rows no history and RMA, columns fixed and residual planner): `demo_g7_mu03_2x2.mp4`, `demo_side12_2x2.mp4`, `demo_g7_mu03_side8_2x2.mp4`. One robot per panel, picked to show the outcome meant for the cell, with the cell's success rate in the label. The video overlay now names the planner's physics and shows the pull (`mppi/sim_mppi.py`).
 - **A compound change where the two levels add up** ([ideas.md](ideas.md), 6.19): gravity 7, friction 0.3 plus an 8 N sideways pull, 128 robots per cell. Fixed / explicit / residual / true: no history 16 / 59 / 82 / 88%, RMA 45 / 52 / 98 / 99%. Neither level 16%, policy only 45%, planner only 82%, both 98%. With 4 N the RMA policy alone reaches 98%; a 6 N backward pull leaves every cell at 95% or more.
 - **This revises question 3:** the levels overlap on a change of one kind (6.18) and add up on a compound change. Not yet in the report.
-- **In progress:** a sweep of more compound changes (other pull sizes, a mass change, gravity 12 as a control), and RMA trained with a pull randomized (cpw asked for it: does domain randomization of the pull make the planner's level unnecessary). For the second, tasks `Mjlab-BoxJump-Unitree-Go1-Agile-Rma-Pull-Teacher` and `...-Rma-Pull`: a constant horizontal force on the trunk drawn at each reset, any direction, 0 to 15 N, seen by the critic and the teacher's encoder. Results to be added here and in [ideas.md](ideas.md).
+- **Sweep of compound changes** ([ideas.md](ideas.md), 6.19, table there). Policy without history against RMA, both with the residual planner: gravity 7, friction 0.3 plus 4 / 6 / 8 / 10 N sideways 92 / 89 / 82 / 80% against 100 / 98 / 98 / 97%, so the step from "planner only" to "both" is there at every pull size and grows with it. With a mass change added it is absent (94% against 95%). The control at gravity 12 with a 12 N pull does not settle it (78% against 88%, 64 runs each).
+- **RMA with the pull randomized in training** ([ideas.md](ideas.md), 6.20; cpw asked whether domain randomization alone would do). Tasks `Mjlab-BoxJump-Unitree-Go1-Agile-Rma-Pull-Teacher` and `...-Rma-Pull`: a constant horizontal force on the trunk drawn at each reset, any direction, 0 to 15 N, seen by the critic and the teacher's encoder. Run `logs/rsl_rl/go1_box_jump_agile_rma_pull/2026-12-03_18-58-02_rma_pull_teacher`, 1 h 31 min. Fixed planner, policy alone: gravity 7, friction 0.3 plus 8 / 10 N sideways 100 / 98% (RMA 45 / 0%), so the compound change of 6.19 no longer needs the planner; there the residual planner now lowers success to 84 / 86%. At nominal gravity and friction the policy alone is not enough: 9 / 12 N sideways 84 / 69% (RMA 69 / 47%), 12 N backward 88%; the residual planner brings 12 N sideways to 84% and 12 N backward to 98%. Nominal with a fixed planner 88% (RMA 94%, no history 100%). Reading: a change that is randomized in training moves to the policy's level; the planner's level covers what training left out. Not yet in the report.
+- **Both background jobs were stopped once** when the VS Code session that started them ended (18:19); restarted from the tmux session.
 
 ### 2026-12-02
 
