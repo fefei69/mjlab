@@ -34,18 +34,20 @@ Code: \url{https://github.com/fefei69/mjlab}, branch \texttt{dev}}}
 \begin{abstract}
 A legged robot that meets dynamics it was not designed for should adapt within
 seconds, without retraining and without being told what changed. We study this
-on a simulated Unitree Go1 that runs up to a gap and jumps onto a box, with one
-attempt and only the run-up to learn from. The controller has two levels that
-can each adapt: a planner (MPPI, optimal control) whose model is the simulator
-plus a residual fitted online by least squares, and a jump policy
-(PPO, reinforcement learning) with an adaptation module that estimates a
-latent of the dynamics from half a second of history, as in RMA. Each level
-adapts alone: under changed gravity, friction and mass, success rises from
-67\% to 92\% with the planner's residual, level with a planner that is told
-the true values, and to 89\% with the adapting policy under a fixed planner.
-Together they reach 92\%, so on these changes the two overlap and do not add
-up. Under a pull that nothing was trained on, only the planner's residual
-adapts (68\% to 86\%), with either policy.
+on a simulated Unitree Go1 that jumps onto three tilted boxes in a row, where
+one bad landing ends the run. The controller has two levels that can each
+adapt: a planner (MPPI, optimal control) whose model is the simulator plus a
+residual fitted online by least squares, and a jump policy (PPO, reinforcement
+learning) with an adaptation module that estimates a latent of the dynamics
+from half a second of history, as in RMA. Neither level was trained on a
+tilted box. Each level alone fails a different condition. Under a sideways
+pull that no training included, the adapting policy with a fixed planner
+lands on all three boxes in 34\% of runs, and in 91\% once the planner adapts
+too. At high gravity, which training covered, the adapting planner alone
+reaches 46\% and the two together 82\%. With high gravity and the pull at
+once, each level alone reaches about 40\% and the two together 72\%. Over
+eight conditions the worst is 0\% when neither level adapts or the policy
+alone does, 42\% for the planner alone, and 72\% with both.
 \end{abstract}
 
 \section{Introduction}
@@ -58,23 +60,24 @@ advance is never complete. The goal of this project is a controller that
 adapts within seconds to a change in dynamics \emph{whose kind it is not
 told}.
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \resizebox{\linewidth}{!}{\input{scene_figure}}
-  \caption{The task, as one simulated run with the robot shown at four
-    instants. The robot runs up, jumps the gap and must come to rest on the
-    landing box, which is set to the side. Gravity, friction, mass or an
-    external force differ from what the controller assumes, and it is not
-    told which.}
+  \resizebox{0.74\textwidth}{!}{\input{scene_seq_figure}}
+  \caption{The task, as one simulated run with the robot shown at five
+    instants. The robot runs up and jumps onto three boxes in a row without
+    stopping; each box is rolled 20$^\circ$ sideways, the second the other
+    way. Gravity or an external force differ from what the controller
+    assumes, and it is not told which.}
   \label{fig:scene}
-\end{figure}
+\end{figure*}
 
 We test on a task that leaves little room to adapt
 (Fig.~\ref{fig:scene}): a Unitree Go1 quadruped runs up, jumps a 0.5~m gap
-onto a 1~m box set 0.5~m to the side, and must come to rest on it. There is
-one attempt. The change matters most in flight and on landing, but
-everything must be learned on about two seconds of run-up, before the robot
-commits to the jump.
+onto a box that is rolled 20$^\circ$ sideways, and without stopping jumps
+onto a second and a third. A box is 2.5~m long, about a metre to land on and
+the rest to gain speed again, and a landing that leaves a foot off the box
+ends the run. What the robot can learn about the change it must learn while
+it runs.
 
 Our controller has two levels (Fig.~\ref{fig:system}). A \textbf{planner},
 model predictive path integral control (MPPI)~\cite{mppi}, chooses commands;
@@ -86,22 +89,17 @@ the other; we build both and ask three questions:
 \begin{enumerate}
   \item Can the planner adapt without being told what kind of change it faces?
   \item Does a policy with history adapt by itself?
-  \item Do the two add up, or does one make the other redundant?
+  \item What does each level cover, and is there a reason to have both?
 \end{enumerate}
 
 \textbf{Status.} Both levels are built and evaluated
-(Section~\ref{sec:results}). Each adapts alone to changed gravity, friction
-and mass (questions 1 and~2), only the planner adapts to a pull that nothing
-was trained on, and together they are no better than the better one
-(question~3).
-Compared with our proposal, the task changed from walking along a path to
-this jump, the planner's model changed from a fitted planar model to the
-simulator itself, and motor faults, the damage of the proposal, moved to
-future work.
+(Section~\ref{sec:results}). Compared with our proposal, the task changed
+from walking to these jumps, the planner's model from a fitted planar model
+to the simulator itself, and motor faults moved to future work.
 
 \begin{figure*}[t]
   \centering
-  \resizebox{0.95\textwidth}{!}{\input{system_figure}}
+  \resizebox{0.88\textwidth}{!}{\input{system_figure}}
   \caption{The system. MPPI sends run-up, steering and take-off commands to a
     PPO jump policy, which drives the simulated robot. MPPI scores each
     sampled plan by rolling it out in a copy of the simulator, driven by the
@@ -141,21 +139,25 @@ our policy follows RMA.
 LLA-MPPI sample joint-level plans through a full simulator. We sample
 commands for a policy instead, which keeps the plan at 17 numbers.
 
-\textbf{Relation to the class.} \todo{To be checked against the syllabus.}
-The planner is sampling-based stochastic optimal control used as model
-predictive control; the policy is trained by a policy-gradient actor-critic
-method; hidden dynamics make the problem partially observed; and the
-planner's adaptation is online system identification by least squares. The
-project is about how a model-based and a model-free controller share the work
-of adapting.
+\textbf{Relation to the class.} \todo{To be written.}
+% Draft, to be checked against the syllabus: the planner is sampling-based
+% stochastic optimal control used as model predictive control; the policy is
+% trained by a policy-gradient actor-critic method; hidden dynamics make the
+% problem partially observed; and the planner's adaptation is online system
+% identification by least squares.
 
 \section{Method}
 
 \subsection{System}
 
 The robot is a Unitree Go1 in MuJoCo Warp, through the mjlab
-framework~\cite{mjlab}. The policy runs at 50~Hz. The planner re-plans every
-0.1~s on the run-up and stops at take-off.
+framework~\cite{mjlab}. We use the Go1 because the framework ships its model
+and actuator parameters; nothing in the method is specific to it. The policy
+runs at 50~Hz. The planner re-plans every
+0.1~s on each run-up and holds its plan from take-off to landing. One re-plan
+takes 0.73~s for one robot on an RTX~5080, set by the 100 policy steps of a
+rollout and not by the number of samples (0.63~s with 16), so the planner is
+not real-time: the simulation waits for it.
 
 \subsection{Jump policy}
 
@@ -164,23 +166,21 @@ trunk's linear and angular velocity, the direction of gravity, an
 accelerometer, joint positions and velocities, its last action (48 numbers),
 the command (forward speed $v_x$, sideways speed $v_y$, turn rate $\omega_z$
 and, once triggered, the vertical take-off speed $v_z$) and the distances to
-three edges of the course. Rewards are for tracking the command on the
-run-up, matching the commanded take-off velocity, landing on the box and
-losing speed after landing, with penalties for falling and terms that keep a
-four-legged gait.
+three edges of the course. Rewards are for tracking the command, matching
+the commanded take-off velocity, landing on the box and stopping.
 
 Training randomizes gravity (7 to 12~m/s$^2$), foot friction (0.35 to 1.2),
 trunk mass ($\times$0.8 to 1.35), motor gains and strength, and pushes; in
 60\% of episodes gravity and friction change once during the run-up. The
-critic also sees the true gravity and friction. Training takes 10{,}000 PPO
-iterations with 4096 robots, about 1.5~h on one RTX~5080.
+critic also sees the true gravity and friction. An episode is one jump onto
+a level box, after which the policy stops: it never saw a tilted box, a
+second box or a pull. Training takes 10{,}000 PPO iterations with 4096
+robots, about 1.5~h on one RTX~5080.
 
-We train three policies with the same task, seed and budget.
+We compare two policies with the same task, seed and budget.
 \textbf{Without history}, the actor sees the current step only (55 inputs).
-\textbf{Flat history}, our first attempt, gives the same network the last 25
-steps (0.5~s) of every term except the command and the course (1207 inputs).
 \textbf{RMA} (Section~\ref{sec:rma}) keeps the 55 inputs and adds a latent
-that is estimated from the same 0.5~s of history.
+that is estimated from 0.5~s of history.
 
 \subsection{Planner: MPPI with simulator rollouts}
 
@@ -189,9 +189,9 @@ over a 2~s horizon, the take-off time and $v_z$. At every re-plan each
 robot's full state, including the policy's memory, is copied into $K = 256$
 copies of the simulator. Copy $k$ runs the policy for 2~s under the plan
 $u_k = u + \epsilon_k$ with Gaussian $\epsilon_k$, and is scored with a cost
-$S_k$ that knows only geometry: the distance of the trunk from the landing
-region over time and at the end, the time spent fallen, and the speed left at
-the end. The plan is then updated as in standard MPPI,
+$S_k$ that knows only geometry: the distance of the trunk from the goal over
+time and at the end, the time spent fallen, and the speed left at the end.
+The plan is then updated as in standard MPPI,
 \begin{equation}
   u \leftarrow \sum_k w_k u_k, \qquad
   w_k = \frac{\exp\bigl(-(S_k - \min_j S_j)/\lambda\bigr)}
@@ -200,12 +200,20 @@ the end. The plan is then updated as in standard MPPI,
 with $\lambda = 3$. No model of the policy is fitted: the rollouts are the
 policy itself, so the only model error is in the physics of the copies.
 
+\emph{Jumps in a row.} The goal is the first metre of the next box, shrunk by
+0.4~m on every side, so that the hind feet, which trail the trunk by 0.2~m,
+land on the box too. A plan starts from a take-off speed of 2~m/s, about the
+ballistic value for that goal at nominal gravity; with a goal 0.15~m inside
+the box and a start at 1.2~m/s the hind feet missed the box in half of the
+landings. As soon as every foot is on a box that is not the last, the run-up
+to the next begins and the plan starts over.
+
 \subsection{Adapting the planner}
 
 The copies run nominal physics (gravity 9.81~m/s$^2$, friction 1.0). We
 compare two ways of correcting them.
 
-\textbf{Explicit estimates (baseline, told the kind of change).} Two
+\textbf{Explicit estimates (a comparison, told the kind of change).} Two
 hand-written estimators measure gravity, from the robot's momentum and the
 feet's contact forces, and friction, from the force ratio of slipping feet.
 The planner writes both into its copies. This can only follow changes that
@@ -242,9 +250,9 @@ with fixed weights $W$ on the 18 outputs. \emph{Offline}, the network is
 trained so that this works where it matters: for each recorded episode the coefficients are
 fitted on the run-up only, and the loss is the prediction error during
 take-off, flight and landing. The features therefore learn to carry what the
-run-up reveals over to the jump. Training data are 6144 episodes, each under
-its own gravity, friction, trunk mass and centre of mass; training takes
-20~s.
+run-up reveals over to the jump. Training data are 6144 episodes of one jump
+onto a level box, each under its own gravity, friction, trunk mass and centre
+of mass, with no pull; training takes 20~s.
 
 \emph{In the planner}, after every step of a rollout each copy's velocity is
 corrected by $\Delta t\, \Phi(x)\, a$, the reverse of how the residual was
@@ -262,10 +270,7 @@ the trunk's mass and centre of mass, and every motor's gains and strength (42
 numbers). \emph{Phase~2} trains an adaptation module, three 1-D convolutions
 over the last 25 steps of what the robot sensed and did, to regress $z$ while
 the robots are driven with its own estimate (13~min). The deployed policy is
-the base policy with the estimated latent and never sees the true values. The
-module explains only 55\% of the latent's variance, yet with its estimate the
-policy lands on the box as often as with the true latent (97.8\% against
-97.9\% of training episodes). The latent is trained against the randomized
+the base policy with the estimated latent and never sees the true values. The latent is trained against the randomized
 quantities, so this level is told in training which kinds of change exist,
 like the explicit estimates and unlike the residual.
 
@@ -275,173 +280,125 @@ the rollouts include its adaptation.
 \section{Experiments and Results}
 \label{sec:results}
 
-\textbf{Setup.} All results are in simulation. The changed dynamics hold from
-the start of an episode. A run succeeds if the robot has landed, is on the
-box and has not fallen after 5~s. Each cell is 64 robots (2 seeds $\times$
-32), so one cell carries about 4 points of noise at 90\%. We compare four
-planners that differ only in the physics of their copies: \emph{fixed}
-(nominal), \emph{explicit} estimates, the \emph{residual}, and the
-\emph{true} gravity and friction as an upper reference.
-
-\textbf{The residual planner matches explicit estimates on the changes those
-can express} (Table~\ref{tab:main}, policy without history). Fixed physics
-fails in two ways: at low gravity and friction the robot jumps too hard and
-slides off the far end; at high gravity it jumps short. All three adaptive
-planners recover most of this and are within noise of each other.
+\textbf{Setup.} All results are in simulation, on the course of
+Fig.~\ref{fig:scene}: three boxes of 2.5~m, rolled $+20^\circ$, $-20^\circ$
+and $+20^\circ$, with gaps of 0.5~m and friction 1.0. The changed dynamics
+hold from the start of a run. We keep apart what training covered and what
+it did not.
+\emph{Inside} the policies' training range: gravity 7 and 12~m/s$^2$, its two
+ends. \emph{Outside}: a constant sideways pull of 5, 10 or 15~N on the
+trunk, which is in no training data and cannot be expressed as gravity or
+friction; and gravity 7 or 12 with the 10~N pull, one part of each. The
+tilted boxes are outside training in every condition, for the policies and
+for the residual's features; the planner's copies have the course's geometry.
+A run succeeds if the robot lands on all three boxes: it goes on from a box
+only with all four feet on it, and must be on the third, not fallen, after
+9~s. We compare four planners that differ only in the physics of their
+copies: \emph{fixed} (nominal), \emph{explicit} estimates, the
+\emph{residual}, and the \emph{true} gravity and pull as an upper reference.
+A cell has 64 runs, or 96 for the fixed and residual planners in the first
+four conditions of Table~\ref{tab:main}, so one standard error is 3 to 6
+points. Pulls of 5 and 15~N are in Fig.~\ref{fig:bars} only.
 
 \begin{table}[t]
-  \caption{Success (\%), policy without history. Gravity $g$ in m/s$^2$,
-    friction $\mu$; ``mass'' scales the trunk by 0.8 to 1.35.}
+  \caption{Runs that land on all three boxes (\%). Bold: both levels adapt.}
   \label{tab:main}
-  \centering
-  \begin{tabular}{@{}lcccc@{}}
-    \toprule
-    Condition & Fixed & Explicit & Residual & True \\
-    \midrule
-    $g$ 7, $\mu$ 0.3 & 56 & 97 & 95 & 95 \\
-    $g$ 12, $\mu$ 1.0 & 75 & 89 & 95 & 92 \\
-    $g$ 7, $\mu$ 0.3, mass & 58 & 95 & 89 & 94 \\
-    $g$ 12, $\mu$ 1.0, mass & 80 & 91 & 89 & 94 \\
-    \midrule
-    These four pooled & 67 & 93 & 92 & 94 \\
-    All random, mass & 97 & 100 & 100 & 100 \\
-    Nominal & 100 & 100 & 100 & 100 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-\textbf{On a change nothing was trained on, only the residual adapts}
-(Table~\ref{tab:pull}). A constant force on the trunk is not in the policy's
-training, not in the residual's training data, and cannot be expressed as
-gravity or friction. Explicit estimates do no better than fixed physics. The
-residual planner matches the planner whose copies are given the true pull.
-This relied on the three fixed features: with the learned features alone the
-residual predicted worse than nominal physics under a pull.
-
-\begin{table}[t]
-  \caption{Success (\%) under a constant pull on the trunk, a held-out kind
-    of change. Nominal gravity and friction, policy without history. ``True''
-    is given the pull.}
-  \label{tab:pull}
-  \centering
-  \begin{tabular}{@{}lcccc@{}}
-    \toprule
-    Pull & Fixed & Explicit & Residual & True \\
-    \midrule
-    12 N backward & 72 & 67 & 97 & 91 \\
-    9 N sideways & 73 & 75 & 91 & 89 \\
-    12 N sideways & 59 & 50 & 72 & 70 \\
-    \midrule
-    Pooled & 68 & 64 & 86 & 83 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-\textbf{Why it works: the copies predict the landing.} We rolled copies out
-from states up to 0.6~s before take-off and compared with what the robot
-then did. With gravity, friction, mass and centre of mass all changed, the
-landing point is predicted to 0.143~m (rms) by nominal copies, 0.098~m with
-explicit estimates and 0.087~m with the residual, the same as copies given
-the true gravity and friction. A mass change reads as gravity to the
-explicit estimator (gravity error 0.66~m/s$^2$ against 0.05 without it);
-the residual separates the two. Under a 20~N backward pull the residual's
-copies predict whether the robot ends on the box in 91\% of cases, against
-57\% for nominal copies.
-
-\textbf{A weakness found and half fixed.} At friction 0.3 the residual
-planner first reached 84\%. A clip on the residual, meant for touch-down
-spikes, was cutting the slide after landing; raising it gave 95\%. A
-structural part remains: the copy's own friction is still 1.0, so the
-residual must supply the difference of two large decelerations, and the
-slide is predicted 0.05~m short.
-
-\textbf{The RMA policy adapts by itself to the kinds of change it was
-trained on} (Table~\ref{tab:twobytwo}: three policies under the same planners,
-conditions and seeds, with the residual's features retrained on each policy's
-data). With a fixed planner it succeeds in 89\% of runs under changed
-gravity, friction and mass, against 67\% without history, which answers
-question~2. The gain is at low gravity and friction (100\% and 97\% in the
-two cells against 56\% and 58\%); at gravity 12 it is level (72\% and 89\%
-against 75\% and 80\%). The adaptation module is the cause: with the latent
-held at the encoder's value for nominal dynamics, the same policy succeeds in
-2\% and 5\% of runs at low gravity and friction, and in 38\% over the four
-cells. The cost is a few runs at nominal dynamics, 94\% against 100\%.
-
-\textbf{It does not adapt to a pull}, which its latent was not trained to
-express: 58\% under sideways pulls with a fixed planner, against 66\% without
-history, and under the backward pull the latent held fixed does no worse
-(95\% against 86\%). The planner's residual adapts under either policy
-(81\% sideways).
-
-\textbf{The two levels overlap and do not add up} (question~3). Under
-changed gravity, friction and mass the RMA policy with an adaptive planner
-reaches 92 to 95\%, the same as the adaptive planners with the policy without
-history (92 to 94\%) and 3 to 5 points above the adapting policy alone, a gain
-that comes from one cell at gravity 12 (72\% to between 86\% and 91\%).
-Either level recovers most of what fixed physics loses, and both together are
-no better than the better one. They differ in coverage: under a pull only the
-planner's residual helps.
-
-\textbf{Flat history failed.} Our first attempt was below no history with a
-fixed planner (48\%), with its loss at high gravity, and was the weaker
-jumper at nominal dynamics (91\%). The residual lifted it to 86\%, level
-with true physics, so the planner's adaptation works under all three
-policies with only its features retrained.
-
-\begin{table}[t]
-  \caption{Policy by planner: success (\%). ``$g$, $\mu$, mass'' pools the
-    four cells of Table~\ref{tab:main} (256 runs), ``sideways'' the two
-    sideways pulls of Table~\ref{tab:pull} (128 runs).}
-  \label{tab:twobytwo}
   \centering
   \begin{tabular}{@{}llcccc@{}}
     \toprule
-    Policy & Changes & Fixed & Explicit & Residual & True \\
+    Condition & Policy & Fixed & Explicit & Residual & True \\
     \midrule
-    No history & $g$, $\mu$, mass & 67 & 93 & 92 & 94 \\
-    & sideways pull & 66 & 63 & 81 & 80 \\
-    & backward pull & 72 & 67 & 97 & 91 \\
-    & none & 100 & 100 & 100 & 100 \\
-    \midrule
-    RMA & $g$, $\mu$, mass & 89 & 95 & 92 & 93 \\
-    & sideways pull & 58 & 59 & 81 & 85 \\
-    & backward pull & 86 & 84 & 94 & 97 \\
-    & none & 94 & 98 & 97 & 97 \\
-    \midrule
-    Flat history & $g$, $\mu$, mass & 48 & 86 & 86 & 88 \\
-    & sideways pull & 63 & 63 & 84 & 84 \\
-    & backward pull & 16 & 11 & 0 & 0 \\
-    & none & 91 & 84 & 84 & 92 \\
+    Nominal & No history & 86 & 81 & 79 & 81 \\
+    & RMA & 89 & 84 & \textbf{78} & 91 \\
+    Gravity 7 & No history & 66 & 72 & 90 & 78 \\
+    & RMA & 64 & 78 & \textbf{84} & 84 \\
+    Gravity 12 & No history & 40 & 31 & 46 & 38 \\
+    & RMA & 75 & 86 & \textbf{82} & 88 \\
+    10 N sideways & No history & 14 & 14 & 76 & 69 \\
+    & RMA & 34 & 34 & \textbf{91} & 86 \\
+    Gravity 7, 10 N & No history & 2 & 3 & 75 & 77 \\
+    & RMA & 5 & 8 & \textbf{80} & 81 \\
+    Gravity 12, 10 N & No history & 8 & 5 & 42 & 39 \\
+    & RMA & 38 & 47 & \textbf{72} & 73 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.6\textwidth]{tilt_seq.pdf}
+  \caption{Runs that land on all three boxes, by which level adapts: the
+    planner with the residual, the policy with RMA. Left: five conditions.
+    Right: against the size of the sideways pull. Bars and bands are one
+    standard error.}
+  \label{fig:bars}
+\end{figure*}
+
+\textbf{Each level alone fails a different condition}
+(Table~\ref{tab:main}, Fig.~\ref{fig:bars}). The adapting policy with a fixed
+planner fails under the pull (34\% at 10~N, none at 15~N), which its
+training did not have. The adapting planner with the policy without history
+fails at gravity 12 (46\%). With both, every condition is at 72\% or more;
+the worst condition is 0\% when neither adapts or the policy alone does and
+42\% for the planner alone. This answers question~3: the levels cover
+different changes.
+
+\textbf{With high gravity and the pull at once, both levels are needed.}
+Each level alone lands on all three boxes in about four runs in ten (38\%
+and 42\%), the two together in 72\%, level with a planner that is given the
+true gravity and pull (73\%). The change has a part the policy was trained
+on and a part it was not, and each level takes its part. At gravity 7 with
+the pull the planner nearly does it alone (75\%, and 80\% with both).
+
+\textbf{Under a pull nothing was trained on, the planner's residual adapts}
+(question~1), and the policy adds to it. Success goes from 14\% to 76\% with
+the residual, and to 91\% with the RMA policy under it: 15 points above the
+planner alone and 57 above the policy alone. The residual planner is level
+with a planner whose copies are given the true pull (86\%). Explicit
+estimates cannot express a pull and do exactly as fixed physics does. As the
+pull grows from 5 to 15~N, a fixed planner goes from 59\% and 72\% with the
+two policies to nothing, while the residual planner alone ends at 59\% and
+both levels together stay between 78\% and 91\% (Fig.~\ref{fig:bars},
+right).
+
+\textbf{At high gravity the policy adapts by itself} (question~2), and the
+planner adds to it. The RMA policy reaches 75\% with a fixed planner against
+40\% without history, and 82\% with the residual. No planner helps the policy
+without history here, not even with the true gravity (38\%): what is lost is
+in how the policy jumps, not in what it is told to do.
+
+\textbf{Both levels together are not the best in every cell.} At gravity 7
+the planner alone is at 90\% against 84\% with both, within two standard
+errors. At nominal dynamics the residual costs about 10 points with either
+policy (89\% to 78\% with RMA): it fits a correction where nothing has
+changed.
+
 \section{Conclusion}
 
-A planner whose model is the simulator plus a residual with 11 coefficients,
-fitted by least squares on two seconds of run-up, adapts the jump to changed
-gravity, friction and mass as well as hand-written estimators that are told
-what changed, and also to a pull that neither it nor the policy was trained
-on. A policy with an RMA adaptation module adapts to the first kind by itself
-(67\% to 89\% with a fixed planner) but not to the pull. On this task the
-two levels do not add up: where both can adapt, either one recovers most of
-the loss, and where only the planner's residual can, it does so under every
-policy we trained.
+On three tilted boxes jumped in a row, which neither level was trained on, a
+planner whose model is the simulator plus a residual with 11 coefficients,
+fitted by least squares while the robot runs, adapts to a pull that no
+training included, and a policy with an RMA adaptation module adapts to high
+gravity, which its training covered. Each fails where the other adapts, and
+with both changes at once each alone reaches about 40\% and the two together
+72\%. The planner's level is what covers a change that training did not
+anticipate; the policy's level is what makes the jump itself.
 
 \textbf{Limitations.} Everything is in simulation, and the residual is
-measured with the simulator's full state. The dynamics are constant within an
-episode; the fit has no forgetting yet, so a change in the middle of a run is
-not followed. With 64 robots per cell the three adaptive planners cannot be
-ranked, and runs are not repeatable at a fixed seed. The policy's latent is
-trained against the quantities the task randomizes, so the policy level is
-told in training which kinds of change exist.
+measured with the simulator's full state. The planner is not real-time: a
+re-plan takes 0.73~s, and in an earlier test on one box the jump tolerated
+about 0.1~s. Its take-off speed stays close to the value a plan starts from,
+which we set for nominal gravity. Under the pull the residual planner
+sometimes predicts a slide off a box on which the robot then holds (9 of 91
+predictions with the RMA policy). Friction is 1.0 throughout: on a tilted
+box at low friction the residual did not help in earlier tests. With boxes
+of 2~m the third is reached in 38\% of runs at nominal dynamics. The
+dynamics are constant within a run, and runs are not repeatable at a fixed
+seed.
 
-\textbf{Remaining work.} (1) Gravity 12, where the adapting policy gains
-nothing and success stays near 90\%. (2) Changes in the middle of a run,
-with forgetting in the fit; the two levels may differ here, since the
-policy's module reads only the last 0.5~s. (3) More trials per cell and
-confidence intervals. (4) Motor faults, the damage of our proposal, which
-need retrained policies.
+\textbf{Remaining work.} (1) A planner fast enough for real time. (2)
+Residual features trained with slopes and low friction. (3) Changes in the
+middle of a run. (4) Motor faults, the damage of our proposal.
 
 \bibliographystyle{IEEEtran}
 \bibliography{../references}

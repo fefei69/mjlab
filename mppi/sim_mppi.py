@@ -81,6 +81,19 @@ def observation_histories(env: ManagerBasedRlEnv) -> dict[str, CircularBuffer]:
   }
 
 
+@dataclass(frozen=True)
+class Lead:
+  """What the robots do while a plan is being computed: they go on with the
+  plan in force."""
+
+  plan: torch.Tensor
+  """The plan in force of every robot (N, D)."""
+  since: float
+  """Seconds into that plan now."""
+  steps: int
+  """Policy steps until the plan being computed comes into force."""
+
+
 @dataclass(kw_only=True)
 class SimMppiCfg:
   num_samples: int = 256
@@ -98,6 +111,8 @@ class SimMppiCfg:
   low: tuple[float, float, float] = (0.0, -0.8, -1.0)
   high: tuple[float, float, float] = (4.0, 0.8, 1.0)
   vz_range: tuple[float, float] = (0.5, 2.5)
+  start_vz: float = 1.2
+  """Take-off speed of the plan a run-up starts with, m/s."""
   goal_margin: float = 0.15
   """The goal is the landing box shrunk by this much on every side, m."""
   w_goal: float = 4.0
@@ -106,6 +121,8 @@ class SimMppiCfg:
   """Per metre from the goal at the end of the horizon."""
   w_fall: float = 200.0
   """Per second after falling: far above any gain from speed."""
+  w_feet: float = 0.0
+  """Per second landed with a foot hanging off the landing box."""
   w_stop: float = 0.5
   """Per (m/s)^2 of speed at the end of the horizon, inside the goal."""
   physics_dt: float | None = None
@@ -180,23 +197,28 @@ class SimMppi:
       device=self.dev,
     )
     self.mean = torch.zeros(self.n, self.dim, device=self.dev)
-    self.mean[:, :nk] = 1.5
-    self.mean[:, 3 * nk] = cfg.horizon + 0.5  # No jump within the horizon yet.
-    self.mean[:, 3 * nk + 1] = 1.2
-    layout = course_of(args).layout(0.0)
-    m = cfg.goal_margin
-    self.goal = (
-      layout.pad_start + m,
-      layout.pad_end - m,
-      layout.pad_y - layout.pad_half_width + m,
-      layout.pad_y + layout.pad_half_width - m,
-    )
+    self.restart()
     self.paths: torch.Tensor | None = None  # (N, K, H, 3) trunk positions.
     self.costs: torch.Tensor | None = None  # (N, K).
     # For recordings: the feet's paths of the last rollout, if asked for.
     self.foot_sites = foot_site_ids(self.env)
     self.keep_foot_paths = False
     self.foot_paths: torch.Tensor | None = None  # (N, K, H, 4, 3).
+
+  def restart(self, robots: torch.Tensor | slice = slice(None)) -> None:
+    """The plan to start a run-up with: a steady run, no jump yet."""
+    nk = self.cfg.num_knots
+    self.mean[robots] = 0.0
+    self.mean[robots, :nk] = 1.5
+    self.mean[robots, 3 * nk] = self.cfg.horizon + 0.5  # Not within the horizon.
+    self.mean[robots, 3 * nk + 1] = self.cfg.start_vz
+
+  @staticmethod
+  def goal_of(cmd: JumpCommand, margin: float) -> tuple[torch.Tensor, ...]:
+    """Where each of `cmd`'s robots should come to rest: where to land on its
+    current jump's box, shrunk by `margin` on every side."""
+    x0, x1, y0, y1 = cmd.landing_region()
+    return x0 + margin, x1 - margin, y0 + margin, y1 - margin
 
   # Commands of a plan.
 
@@ -302,19 +324,28 @@ class SimMppi:
     self._refresh()
     return self.vec.get_observations()
 
-  def rollout(self, u: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Cost (N, K) and trunk paths (N, K, H, 3) of plans `u` (N, K, D)."""
+  def rollout(
+    self, u: torch.Tensor, lead: Lead | None = None
+  ) -> tuple[torch.Tensor, torch.Tensor]:
+    """Cost (N, K) and trunk paths (N, K, H, 3) of plans `u` (N, K, D). With
+    `lead`, every copy first follows the plan in force for as long as it stays
+    in force, and `u` starts after that; the rollout is no longer for it."""
     cfg, n, k = self.cfg, self.n, self.k
     flat = u.reshape(n * k, self.dim)
+    held = 0 if lead is None else lead.steps
+    in_force = None if lead is None else lead.plan[self.src]
     obs = self.vec.get_observations()
-    x0, x1, y0, y1 = self.goal
+    x0, x1, y0, y1 = self.goal_of(self.cmd, cfg.goal_margin)
     fell = torch.zeros(n * k, dtype=torch.bool, device=self.dev)
     cost = torch.zeros(n * k, device=self.dev)
     paths, foot_paths = [], []
     inf = torch.full((n * k,), torch.inf, device=self.dev)
     dist = torch.zeros(n * k, device=self.dev)
     for h in range(self.steps):
-      vx, vy, wz, jump, vz = self.command_at(flat, h * self.dt)
+      if lead is not None and in_force is not None and h < held:
+        vx, vy, wz, jump, vz = self.command_at(in_force, lead.since + h * self.dt)
+      else:
+        vx, vy, wz, jump, vz = self.command_at(flat, (h - held) * self.dt)
       trigger = torch.where(jump, -inf, inf)
       self.cmd.set_plan(vx, trigger, vz, vy=vy, wz=wz)
       obs = self.step(obs)
@@ -324,6 +355,8 @@ class SimMppi:
       dy = (y0 - pos[:, 1]).clamp(min=0) + (pos[:, 1] - y1).clamp(min=0)
       dist = (dx.square() + dy.square()).sqrt()
       cost += self.dt * (cfg.w_goal * dist + cfg.w_fall * fell.float())
+      if cfg.w_feet > 0.0:
+        cost += self.dt * cfg.w_feet * self.cmd.foot_hanging().float()
       paths.append(pos.clone())
       if self.keep_foot_paths:
         feet = self.robot.data.site_pos_w[:, self.foot_sites]
@@ -341,15 +374,20 @@ class SimMppi:
     return cost, paths
 
   def plan(
-    self, real: ManagerBasedRlEnv, gravity: torch.Tensor, friction: torch.Tensor
+    self,
+    real: ManagerBasedRlEnv,
+    gravity: torch.Tensor,
+    friction: torch.Tensor,
+    lead: Lead | None = None,
   ) -> None:
-    """One MPPI update of every robot's plan, from its current state."""
+    """One MPPI update of every robot's plan, from its current state. With
+    `lead`, the plans are for when they come into force (see `rollout`)."""
     cfg, n, k = self.cfg, self.n, self.k
     u = self.mean[:, None] + torch.randn(n, k, self.dim, device=self.dev) * self.sigma
     u = torch.minimum(torch.maximum(u, self.low), self.high)
     u[:, 0] = self.mean  # The current plan, unperturbed.
     self.load(real, gravity, friction)
-    cost, paths = self.rollout(u)
+    cost, paths = self.rollout(u, lead)
     cost = torch.nan_to_num(cost, nan=1e6, posinf=1e6)
     weights = torch.softmax(-(cost - cost.min(1, keepdim=True).values) / cfg.lam, 1)
     self.mean = (weights[..., None] * u).sum(1)
@@ -484,12 +522,15 @@ def run_mode(
     assert fitter is not None, "the residual mode needs --features"
     fitter.residual.reset()
     planner.residual = fitter.residual
-  planner.mean[:] = 0.0
-  nk = planner.cfg.num_knots
-  planner.mean[:, :nk] = 1.5
-  planner.mean[:, 3 * nk] = planner.cfg.horizon + 0.5
-  planner.mean[:, 3 * nk + 1] = 1.2
+  planner.restart()
   plan_t = 0.0
+  # A planner that takes `delay` policy steps per plan: a plan comes into force
+  # that long after the state it was computed from, and until then the robot
+  # follows the one before. One plan is computed at a time.
+  delay = args.plan_delay
+  period = max(args.replan_every, delay)
+  followed, followed_t = planner.mean.clone(), 0.0
+  pending: tuple[int, torch.Tensor, float] | None = None
   fell = torch.zeros(n, dtype=torch.bool, device=dev)
   # The planner's gravity and friction at each robot's last re-plan before
   # take-off: what its jump was planned with.
@@ -501,12 +542,15 @@ def run_mode(
   trail: list[np.ndarray] = []
   view: dict[str, np.ndarray | None] = {"samples": None, "costs": None, "path": None}
 
+  def shown_goal() -> list[float]:
+    return [float(v[shown]) for v in planner.goal_of(cmd, planner.cfg.goal_margin)]
+
   def draw(vis: DebugVisualizer) -> None:
     if not args.constant_physics:
       line = origin + np.array([onset, 0.0, 0.005])
       half = np.array([0.03, layout.runup_half_width, 0.005])
       vis.add_box(line, half, np.eye(3), LINE_COLOR)
-    x0, x1, y0, y1 = planner.goal
+    x0, x1, y0, y1 = shown_goal()
     centre = origin + np.array([(x0 + x1) / 2, (y0 + y1) / 2, 0.004])
     size = np.array([(x1 - x0) / 2, (y1 - y0) / 2, 0.004])
     vis.add_box(centre, size, np.eye(3), GOAL_COLOR)
@@ -561,11 +605,21 @@ def run_mode(
         g, mu = change.gravity.clone(), change.friction.clone()
 
       running = cmd.phase == JumpPhase.RUN
-      if step % args.replan_every == 0 and bool(running.any()):
-        planner.shift(t - plan_t)
-        plan_t = t
+      if pending is not None and step >= pending[0]:
+        _, followed, followed_t = pending
+        pending = None
+      if step % period == 0 and bool(running.any()):
+        # With the delay foreseen, the plan is for when it comes into force.
+        lead = None
+        if delay > 0 and args.foresee_delay:
+          lead = Lead(followed, t - followed_t, delay)
+        zero = t + (0.0 if lead is None else delay * dt)
+        planner.shift(zero - plan_t)
+        plan_t = zero
         start = time.perf_counter()
-        planner.plan(env, g, mu)
+        planner.plan(env, g, mu, lead)
+        if delay > 0:
+          pending = (step + delay, planner.mean.clone(), plan_t)
         g_takeoff = torch.where(running, g, g_takeoff)
         mu_takeoff = torch.where(running, mu, mu_takeoff)
         torch.cuda.synchronize()
@@ -586,7 +640,8 @@ def run_mode(
             recorder.plan(samples, costs, path, planner.foot_paths[shown, 0])
       if not bool(running[shown]):
         view["samples"] = view["costs"] = None
-      vx, vy, wz, jump, vz = planner.command_at(planner.mean, t - plan_t)
+      plan, since = (planner.mean, plan_t) if delay == 0 else (followed, followed_t)
+      vx, vy, wz, jump, vz = planner.command_at(plan, t - since)
       trigger = torch.where(jump, -torch.inf, torch.inf)
       cmd.set_plan(vx, trigger, vz, vy=vy, wz=wz)
       with torch.no_grad():
@@ -599,6 +654,14 @@ def run_mode(
       else:
         obs, *_ = vec.step(action)
       fell |= cmd.position()[:, 2] < -0.1
+      # Come to rest on a box that is not the last: on to the next jump.
+      # With no pause the robot goes on without stopping first.
+      rest_speed = 0.3 if args.pause > 0 else torch.inf
+      ready = cmd.at_rest(after=args.pause, speed=rest_speed)
+      onward = (ready & ~fell).nonzero().flatten()
+      if len(onward) > 0:
+        cmd.next_jump(onward)
+        planner.restart(onward)
       trail.append(robot.data.root_link_pos_w[shown].cpu().numpy())
       if recorder is not None:
         recorder.frame(
@@ -624,25 +687,47 @@ def run_mode(
           pull = " ".join(f"{f:g}" for f in args.pull)
           readouts.append(("Pull", f"{pull} N" + (" (known)" * (mode == "oracle"))))
         video.add_image(hud.draw(env.render(), readouts))  # type: ignore[arg-type]
-  success = (cmd.success & ~fell).cpu().numpy()
+  last = cmd.stage == cmd.num_jumps - 1
+  success = (cmd.success & last & ~fell).cpu().numpy()
+  feet_on = success & cmd.feet_on_pad().cpu().numpy()
+  # Boxes landed on and stayed on, of `cmd.num_jumps`.
+  jumps = (cmd.stage + (cmd.success & ~fell).long()).cpu().numpy()
   if recorder is not None:
     recorder.save(
       args.export.with_name(f"{args.export.stem}_{mode}.npz"),
       mode=mode,
       success=bool(success[shown]),
       pull=np.array(args.pull if args.pull is not None else (0.0, 0.0, 0.0)),
-      goal=np.array(planner.goal) + origin[[0, 0, 1, 1]],
+      goal=np.array(shown_goal()) + origin[[0, 0, 1, 1]],
     )
     planner.keep_foot_paths = False
   print(
     f"[sim-mppi] {mode:8s} success {success.mean():6.1%}  fell"
     f" {fell.float().mean():6.1%}  planning {np.median(plan_ms):6.0f} ms per re-plan"
+    f"  all feet on {feet_on.mean():6.1%}"
   )
+  if cmd.num_jumps > 1:
+    reached = "  ".join(
+      f"{j}: {(jumps >= j).mean():.1%}" for j in range(1, cmd.num_jumps + 1)
+    )
+    print(f"[sim-mppi] {mode:8s} boxes landed on  {reached}")
   return {
     "success": success,
+    "feet_on": feet_on,
+    "jumps": jumps,
     "fell": fell.cpu().numpy(),
     "landed": (cmd.landing_x - cmd.course()[0]).cpu().numpy(),
     "final": cmd.position().cpu().numpy(),
+    # Where the feet ended, relative to each spawn point, (N, 4, 3).
+    "feet": (
+      robot.data.site_pos_w[:, foot_site_ids(env)] - env.scene.env_origins[:, None]
+    )
+    .cpu()
+    .numpy(),
+    # The last jump's commanded forward and take-off speed, and the trunk's
+    # velocity at lift-off.
+    "takeoff_cmd": cmd.takeoff_cmd.cpu().numpy(),
+    "takeoff_vel": cmd.takeoff_vel.cpu().numpy(),
     "g_takeoff": g_takeoff.cpu().numpy(),
     "mu_takeoff": mu_takeoff.cpu().numpy(),
   }
@@ -688,7 +773,46 @@ def main() -> None:
     "--plan-physics-dt", type=float, default=None, help="Physics step of the copies."
   )
   p.add_argument("--horizon", type=float, default=2.0)
+  p.add_argument(
+    "--w-feet",
+    type=float,
+    default=SimMppiCfg.w_feet,
+    help="Cost per second landed with a foot hanging off the landing box.",
+  )
+  p.add_argument(
+    "--goal-margin",
+    type=float,
+    default=SimMppiCfg.goal_margin,
+    help="The trunk's goal is the landing stretch shrunk by this much, m.",
+  )
+  p.add_argument(
+    "--w-terminal",
+    type=float,
+    default=SimMppiCfg.w_terminal,
+    help="Cost per metre from the goal at the end of the horizon.",
+  )
+  p.add_argument(
+    "--start-vz",
+    type=float,
+    default=SimMppiCfg.start_vz,
+    help="Take-off speed of the plan a run-up starts with, m/s.",
+  )
   p.add_argument("--replan-every", type=int, default=5)
+  p.add_argument(
+    "--plan-delay",
+    type=int,
+    default=0,
+    help="Policy steps a plan takes to compute: it comes into force that long"
+    " after the state it was computed from, and re-planning is no more often"
+    " than that. 0: the simulation waits for the planner.",
+  )
+  p.add_argument(
+    "--foresee-delay",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help="With --plan-delay, plan for the time the plan comes into force:"
+    " rollouts first follow the plan in force for the delay.",
+  )
   p.add_argument("--gravity", type=float, nargs=2, default=(7.0, 7.0))
   p.add_argument("--friction", type=float, nargs=2, default=(0.5, 0.5))
   p.add_argument(
@@ -703,6 +827,38 @@ def main() -> None:
   p.add_argument("--gap", type=float, default=None, help="Gap width, m (demo 0.5).")
   p.add_argument(
     "--pad-offset", type=float, default=None, help="Landing box sideways, m."
+  )
+  p.add_argument(
+    "--pad-roll",
+    type=float,
+    default=0.0,
+    help="Tilt of the landing box about the course's axis, degrees; positive"
+    " slopes a box offset to +y down toward the centre line.",
+  )
+  p.add_argument("--pad-pitch", type=float, default=0.0, help="Tilt downhill, degrees.")
+  p.add_argument("--pad-length", type=float, default=None, help="Landing box, m.")
+  p.add_argument(
+    "--next-pad",
+    type=float,
+    nargs=4,
+    action="append",
+    default=None,
+    metavar=("GAP", "LENGTH", "OFFSET", "ROLL"),
+    help="A further landing box, jumped onto from the one before; repeatable.",
+  )
+  p.add_argument(
+    "--landing-length",
+    type=float,
+    default=None,
+    help="How much of each landing box is for landing and stopping, m; the rest"
+    " is the run-up to the next box.",
+  )
+  p.add_argument(
+    "--pause",
+    type=float,
+    default=0.5,
+    help="Seconds stopped on a landing box before the run-up to the next; 0"
+    " starts it as soon as every foot is on the box, without stopping.",
   )
   p.add_argument("--change-prob", type=float, default=1.0)
   p.add_argument("--duration", type=float, default=5.0)
@@ -720,6 +876,8 @@ def main() -> None:
   p.add_argument("--device", default="cuda:0")
   p.add_argument("--seed", type=int, default=0)
   args = p.parse_args()
+  if args.plan_delay > 0 and args.next_pad:
+    p.error("--plan-delay is for a course with one landing box")
 
   cfg = SimMppiCfg(
     num_samples=args.num_samples,
@@ -728,6 +886,10 @@ def main() -> None:
     sigma_trigger=args.noise_scale * SimMppiCfg.sigma_trigger,
     sigma_vz=args.noise_scale * SimMppiCfg.sigma_vz,
     horizon=args.horizon,
+    goal_margin=args.goal_margin,
+    w_terminal=args.w_terminal,
+    start_vz=args.start_vz,
+    w_feet=args.w_feet,
     physics_dt=args.plan_physics_dt,
   )
   args.vz_range = cfg.vz_range

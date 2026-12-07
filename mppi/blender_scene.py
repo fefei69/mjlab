@@ -10,6 +10,10 @@ by one spot that follows the robot. What the planner did is drawn as tubes: the
 sampled rollouts from white (high cost) to orange (low cost), the plan being
 followed in green (the trunk's path and the four feet's), and the path driven
 in white. One PNG per frame; encode them with ffmpeg.
+
+With `--ghosts` it renders one still instead (`still.png`): the robot at each of
+those frames, the path driven up to the last, from a camera that does not move,
+and prints where the robots and the boxes fall in the picture, for labels.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from pathlib import Path
 
 import bpy  # type: ignore  # Blender's own module.
 import numpy as np
+from bpy_extras.object_utils import world_to_camera_view  # type: ignore
 from mathutils import Matrix, Vector  # type: ignore
 
 WHITE = (0.80, 0.80, 0.82)
@@ -171,6 +176,13 @@ def main() -> None:
     help="Of the plan followed.",
   )
   p.add_argument("--spot", type=float, default=5000.0, help="Spot power, W.")
+  p.add_argument(
+    "--sun",
+    type=float,
+    default=0.0,
+    help="Strength of a sun over the whole course, W/m^2: the boxes ahead of"
+    " the spot stay visible.",
+  )
   p.add_argument("--lens", type=float, default=35.0)
   p.add_argument("--look", default="AgX - Punchy", help="Of AgX.")
   p.add_argument("--glow", type=float, default=0.5, help="The plan's emission.")
@@ -182,6 +194,30 @@ def main() -> None:
     help="Camera, relative to the robot along the course and to the course.",
   )
   p.add_argument("--target", type=float, nargs=3, default=(0.8, 0.15, 0.25))
+  p.add_argument(
+    "--landing-length",
+    type=float,
+    default=None,
+    help="Draw the planner's goal on every landing box, from the box itself:"
+    " this much of its near end, m, shrunk by --goal-margin. Without it the"
+    " recorded goal is drawn, level.",
+  )
+  p.add_argument("--goal-margin", type=float, default=0.4)
+  p.add_argument(
+    "--ghosts",
+    type=int,
+    nargs="+",
+    default=None,
+    help="Render one still with the robot at each of these frames.",
+  )
+  p.add_argument(
+    "--still-eye",
+    type=float,
+    nargs=3,
+    default=(15.5, -7.0, 3.4),
+    help="The still's camera: along the course from the start, across, up.",
+  )
+  p.add_argument("--still-target", type=float, nargs=3, default=(9.6, 0.3, 0.1))
   args = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
 
   d = np.load(args.data)
@@ -195,17 +231,33 @@ def main() -> None:
   )
   floor.visible_shadow = False
   box_mat = material("box", BOX, 0.45)
+  raised = []
   for i, (pos, mat3, half) in enumerate(
     zip(d["box_pos"], d["box_mat"], d["box_size"], strict=True)
   ):
     if pos[2] + half[2] > 0.01:
       box(f"box{i}", pos, mat3, half, box_mat, bevel=0.012)
+      raised.append((pos, np.asarray(mat3).reshape(3, 3), half))
+  raised.sort(key=lambda b: float(b[0][0]))  # The run-up box, then the others.
   # The region the planner aims for, as a thin bright frame on the landing box.
-  x0, x1, y0, y1 = d["meta_goal"]
   top = float(d["origin"][2])
   goal = tube("goal", [material("goal", WHITE, 0.4, emission=0.8)])
-  frame = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0], [x1, y0]])
-  set_tubes(goal, [np.column_stack([frame, np.full(len(frame), top + 0.004)])], [4.0])
+  corners = [0, 1, 2, 3, 0, 1]
+  if args.landing_length is None:
+    x0, x1, y0, y1 = d["meta_goal"]
+    frame = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])[corners]
+    frames_of_goal = [np.column_stack([frame, np.full(len(frame), top + 0.004)])]
+  else:
+    # On each landing box's own top, tilted with it.
+    m = args.goal_margin
+    frames_of_goal = []
+    for pos, rot, half in raised[1:]:
+      x0, x1 = -half[0] + m, -half[0] + args.landing_length - m
+      y0, y1 = -half[1] + m, half[1] - m
+      z = half[2] + 0.004
+      local = np.array([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]])[corners]
+      frames_of_goal.append(pos + local @ rot.T)
+  set_tubes(goal, frames_of_goal, [4.0] * len(frames_of_goal))
 
   # The robot: one object per visual mesh.
   robot_mat = material("robot", WHITE, 0.32, metallic=0.15, coat=0.4)
@@ -244,6 +296,12 @@ def main() -> None:
   spot_data.shadow_soft_size = 0.35
   spot = bpy.data.objects.new("spot", spot_data)
   add(spot)
+  if args.sun > 0:
+    sun_data = bpy.data.lights.new("sun", "SUN")
+    sun_data.energy, sun_data.angle = args.sun, math.radians(8)
+    sun = bpy.data.objects.new("sun", sun_data)
+    add(sun)
+    look_at(sun, (-2.0, -3.0, 6.0), (0.0, 0.0, 0.0))
   cam_data = bpy.data.cameras.new("camera")
   cam_data.lens = args.lens
   camera = bpy.data.objects.new("camera", cam_data)
@@ -251,6 +309,37 @@ def main() -> None:
   scene.camera = camera
 
   trunk = d["trunk"]
+  if args.ghosts:
+    # One still: the robot at every one of these frames, a spot over each.
+    origin = np.asarray(d["origin"], float)
+    for f in args.ghosts:
+      for g, m in enumerate(d["geom_mesh"]):
+        obj = bpy.data.objects.new(f"ghost{f}_{g}", meshes[int(m)])
+        add(obj)
+        obj.matrix_world = (
+          Matrix.Translation(Vector(d["geom_pos"][f][g].tolist()))
+          @ Matrix(d["geom_mat"][f][g].tolist()).to_4x4()
+        )
+      light = bpy.data.objects.new(f"spot{f}", spot_data)
+      add(light)
+      x = float(trunk[f, 0])
+      look_at(light, (x + 0.6, origin[1] - 1.2, top + 5.0), (x + 0.9, origin[1], top))
+    for obj in (*parts, spot):
+      obj.hide_render = True
+    set_tubes(trail, [trunk[: max(args.ghosts) + 1]], [6.0])
+    look_at(camera, origin + args.still_eye, origin + args.still_target)
+    bpy.context.view_layer.update()
+    points = {f"robot at frame {f}": trunk[f] for f in args.ghosts}
+    for i, (pos, rot, half) in enumerate(raised):
+      points[f"box {i}, middle of its top"] = pos + rot @ [0, 0, half[2]]
+      points[f"box {i}, near end of its top"] = pos + rot @ [-half[0], 0, half[2]]
+    for label, point in points.items():
+      u, v, _ = world_to_camera_view(scene, camera, Vector(np.asarray(point).tolist()))
+      print(f"[still] {label:32s} {u:.3f} {v:.3f}")
+    args.out.mkdir(parents=True, exist_ok=True)
+    scene.render.filepath = str(args.out / "still.png")
+    bpy.ops.render.render(write_still=True)
+    return
   along = smooth(trunk[:, 0], sigma=12.0)  # What the camera and the spot follow.
   frames = args.frames or range(0, len(trunk), args.every)
   args.out.mkdir(parents=True, exist_ok=True)

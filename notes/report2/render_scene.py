@@ -1,7 +1,8 @@
-"""Render the report's picture of the task: one jump, the robot at four instants.
+"""Render the report's picture of the task: the robot at a few instants.
 
 One robot runs the course at nominal gravity and friction under the MPPI
-planner. Its state is recorded at every step, then a fixed camera renders the
+planner; with `--next-pad` the course has further landing boxes, jumped in a
+row. Its state is recorded at every step, then a fixed camera renders the
 empty course and the robot at a few instants, and those are laid over each
 other. The floor beyond the course and the sky are made white for print.
 
@@ -10,6 +11,15 @@ the lower left corner: the coordinates of the labels in scene_figure.tex.
 
   MUJOCO_GL=egl PYTHONPATH=. uv run python notes/report2/render_scene.py \
     --out notes/report2/scene.jpg
+
+The picture of the second report, three tilted boxes in a row:
+
+  MUJOCO_GL=egl PYTHONPATH=. uv run python notes/report2/render_scene.py \
+    --out notes/report2/scene_seq.jpg --pad-length 2.5 --pad-roll 20 \
+    --next-pad 0.5 2.5 0.0 -20 --next-pad 0.5 2.5 0.5 20 --landing-length 1.0 \
+    --pause 0 --start-vz 2.0 --goal-margin 0.4 --w-terminal 20 --duration 8 \
+    --runup-at 4.3 --lookat 9.9 0.25 0.0 --distance 10.8 --azimuth 112 \
+    --elevation -20 --size 3200 1100 --crop 0.0 0.2 1.0 0.755
 """
 
 from __future__ import annotations
@@ -57,7 +67,10 @@ def run_jump(env, args: argparse.Namespace) -> dict[str, torch.Tensor]:
   vec, policy = load_policy(env, args)
   cmd = env.command_manager.get_term("jump")
   assert isinstance(cmd, JumpCommand)
-  planner = SimMppi(args, 1, policy, SimMppiCfg())
+  cfg = SimMppiCfg(
+    start_vz=args.start_vz, goal_margin=args.goal_margin, w_terminal=args.w_terminal
+  )
+  planner = SimMppi(args, 1, policy, cfg)
   gravity = torch.full((1,), NOMINAL_GRAVITY, device=env.device)
   friction = torch.ones(1, device=env.device)
   vec.reset()
@@ -76,8 +89,17 @@ def run_jump(env, args: argparse.Namespace) -> dict[str, torch.Tensor]:
     cmd.set_plan(vx, torch.where(jump, -torch.inf, torch.inf), vz, vy=vy, wz=wz)
     with torch.no_grad():
       obs, *_ = vec.step(policy(obs))
+    # On a box that is not the last: on to the next jump, as in `mppi.sim_mppi`.
+    rest_speed = 0.3 if args.pause > 0 else torch.inf
+    onward = cmd.at_rest(after=args.pause, speed=rest_speed).nonzero().flatten()
+    if len(onward) > 0:
+      cmd.next_jump(onward)
+      planner.restart(onward)
   planner.env.close()
-  print(f"[scene] on the box at the end: {bool(cmd.success[0])}")
+  print(
+    f"[scene] on the box at the end: {bool(cmd.success[0])},"
+    f" box {int(cmd.stage[0]) + 1} of {cmd.num_jumps}"
+  )
   return {
     "qpos": torch.stack(qpos),
     "pos": torch.stack(pos),
@@ -86,12 +108,14 @@ def run_jump(env, args: argparse.Namespace) -> dict[str, torch.Tensor]:
 
 
 def instants(run: dict[str, torch.Tensor], args: argparse.Namespace) -> list[int]:
-  """The steps to show: along the run-up, in flight, and at rest."""
+  """The steps to show: along the run-up, in every flight, and at rest."""
   pos, phase = run["pos"].numpy(), run["phase"].numpy()
   keys = [int(np.argmax(pos[:, 0] >= x)) for x in args.runup_at]
-  flight = np.flatnonzero(phase == int(JumpPhase.FLIGHT))
-  if len(flight):
-    keys.append(int(flight[round(args.flight_frac * (len(flight) - 1))]))
+  flying = np.flatnonzero(phase == int(JumpPhase.FLIGHT))
+  # One flight per jump: runs of consecutive steps in flight.
+  for flight in np.split(flying, np.flatnonzero(np.diff(flying) > 1) + 1):
+    if len(flight):
+      keys.append(int(flight[round(args.flight_frac * (len(flight) - 1))]))
   return [*keys, len(pos) - 1]
 
 
@@ -130,6 +154,22 @@ def main() -> None:
   p.add_argument("--duration", type=float, default=5.0)
   p.add_argument("--gap", type=float, default=0.5)
   p.add_argument("--pad-offset", type=float, default=0.5)
+  p.add_argument("--pad-length", type=float, default=None, help="Landing box, m.")
+  p.add_argument("--pad-roll", type=float, default=0.0, help="Its tilt, degrees.")
+  p.add_argument(
+    "--next-pad",
+    type=float,
+    nargs=4,
+    action="append",
+    default=None,
+    metavar=("GAP", "LENGTH", "OFFSET", "ROLL"),
+    help="A further landing box, as in `mppi.sim_mppi`; repeatable.",
+  )
+  p.add_argument("--landing-length", type=float, default=None)
+  p.add_argument("--pause", type=float, default=0.5, help="As in `mppi.sim_mppi`.")
+  p.add_argument("--start-vz", type=float, default=SimMppiCfg.start_vz)
+  p.add_argument("--goal-margin", type=float, default=SimMppiCfg.goal_margin)
+  p.add_argument("--w-terminal", type=float, default=SimMppiCfg.w_terminal)
   p.add_argument("--device", default="cuda:0")
   p.add_argument("--seed", type=int, default=0)
   args = p.parse_args()

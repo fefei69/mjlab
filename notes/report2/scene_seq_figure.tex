@@ -1,0 +1,40 @@
+% The second report's task with labels: three tilted boxes jumped in a row.
+%
+% The picture only: \resizebox{\linewidth}{!}{\input{scene_seq_figure}}.
+% scene_seq_blender.jpg is one recorded run rendered in Blender:
+%
+%   uv run python -m mppi.sim_mppi ... --export run.npz   (the course of
+%     Section V at nominal dynamics, policy without history, fixed planner)
+%   blender -b --factory-startup -P mppi/blender_scene.py -- --data
+%     run_nominal.npz --out . --ghosts 95 133 238 338 399 --landing-length 1.0
+%     --goal-margin 0.4 --res 2600 800 --sun 0.8 --lens 30
+%     --still-eye 16.6 -7.6 3.6 --still-target 10.1 0.3 -0.1 --samples 192
+%
+% which also prints where the robots and the boxes fall in the picture. The
+% coordinates below are fractions of the image from its lower left corner.
+% (render_scene.py draws the same course with MuJoCo's renderer.)
+\begin{tikzpicture}[
+    lab/.style={font=\footnotesize, inner sep=1.5pt, align=center, text=white},
+    tag/.style={lab, fill=black, fill opacity=0.55, text opacity=1,
+      rounded corners=1pt},
+    lead/.style={draw=white!80!black, line width=0.4pt},
+  ]
+  \node[anchor=south west, inner sep=0] (img)
+    {\includegraphics[width=18cm]{scene_seq_blender.jpg}};
+  \begin{scope}[x={(img.south east)}, y={(img.north west)}]
+    \node[tag] (run) at (0.105, 0.52) {run-up box};
+    \draw[lead] (run.north) -- (0.150, 0.75);
+    \node[tag] (gap) at (0.235, 0.40) {gap 0.5 m};
+    \draw[lead] (gap.north) -- (0.297, 0.69);
+    \node[tag] (b1) at (0.345, 0.27) {box 1, rolled $+20^\circ$};
+    \draw[lead] (b1.north) -- (0.375, 0.60);
+    \node[tag] (b2) at (0.50, 0.12) {box 2, rolled $-20^\circ$};
+    \draw[lead] (b2.north) -- (0.50, 0.37);
+    \node[tag] (b3) at (0.80, 0.09) {box 3, rolled $+20^\circ$, 2.5 m long};
+    \draw[lead] (b3.north) -- (0.76, 0.27);
+    \node[lab] at (0.293, 0.955) {jump 1};
+    \node[lab] at (0.437, 0.865) {jump 2};
+    \node[lab] at (0.607, 0.70) {jump 3};
+    \node[lab] at (0.135, 0.955) {trunk path};
+  \end{scope}
+\end{tikzpicture}

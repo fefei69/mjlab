@@ -1592,3 +1592,287 @@ Success, % (fixed / explicit / residual / true):
 **Reading.** The hypothesis is not supported for this change. The time to adapt matters (the window just before the commitment is where every method drops), but the second level does not shorten it: the policy adapts within about 0.2 s by itself. This is 6.18's overlap again, seen in time. A change the policy cannot handle (a pull, 6.19) switched on mid-run is where the planner's speed would decide the outcome; that needs a residual that adapts within a second, which the one here does not.
 
 **Not done.** Other forgetting factors; a pull or a compound change switched on mid-run; the commitment point measured over many runs (one here); more runs at 0.5 and 0.75 m, where the two seeds differed by up to 25 points in a cell.
+
+### 6.22 Where the task is hard, and a tilted landing box
+
+**Status:** `measured` · 2026-12-05
+
+**Why.** After 6.21, what would show a gain from two levels is a change that alters what can be done, not only how to do it: the policy cannot cancel that, and the planner has to choose other commands. Two tests of whether the task has such a change.
+
+**Gravity 12 with friction 0.3,** thought to be a part the policy cannot cancel plus a part it can. Constant physics, 64 runs per cell, fixed / explicit / residual / true: no history 92 / 97 / 94 / 94%, RMA 78 / 81 / 72 / 80%. The baseline is not hurt, so there is nothing to gain, and the RMA policy is 14 ± 6 points below it.
+
+**The grid that this completes** (fixed planner, success %, 64 runs per cell; results in `logs/mppi/gravity_friction/` and 6.18):
+
+| Gravity | No history, friction 1.0 | No history, friction 0.3 | RMA, friction 1.0 | RMA, friction 0.3 |
+|---|---|---|---|---|
+| 7 | 100 | 56 | 100 | 100 |
+| 9.81 | 100 | 98 | 94 | 91 |
+| 12 | 75 | 92 | 72 | 78 |
+
+- **The baseline fails in one corner:** low gravity with low friction, where the jump is long and the landing cannot be stopped. Either alone is harmless (100% and 98%). At gravity 12 low friction helps (75% to 92%).
+- **The RMA policy's gain is that corner** (56% to 100%). It gains nothing at gravity 12 and is a few points below the policy without history at nominal gravity.
+- **On level boxes friction is not a limit by itself.** With one route and one jump, the planner also has nothing else to choose when a limit is passed. This is why the task does not show the gain.
+
+**A tilted landing box** (cpw's idea, from a picture of an obstacle course with sloped steps). The course takes a tilt of the landing box about the course's axis (`pad_roll`, with `pad_pitch` for downhill), `mppi.sim_mppi --pad-roll`; a box offset to +y slopes down toward the centre line. On a slope of angle t a foot holds only if the friction is above tan t: 0.18 at 10 degrees, 0.27 at 15, 0.36 at 20. The planner needs no change: its rollouts run on the same terrain.
+
+Probe: the policies as they are, never trained on a slope; nominal gravity; 32 runs per cell, one seed; fixed planner / planner told the true values. Results in `logs/mppi/tilt_probe/`.
+
+| Tilt, degrees | Friction | No history | RMA |
+|---|---|---|---|
+| 10 | 1.0 | 100 / 97 | 100 / 88 |
+| 10 | 0.3 | 50 / 78 | 69 / 62 |
+| 15 | 1.0 | 94 / 94 | 91 / 94 |
+| 15 | 0.3 | 0 / 6 | 0 / 38 |
+| 20 | 1.0 | 91 / 84 | 81 / 75 |
+| 20 | 0.3 | 0 / 0 | 0 / 0 |
+
+- **On a slope, friction alone decides.** At friction 1.0 both policies still land at every tilt (81 to 100%) without having seen one. At friction 0.3 success falls with the tilt to nothing at 20 degrees, where the feet cannot hold at all. The failures slide off the low side.
+- **Near the limit both levels are needed, in this probe:** at 15 degrees and friction 0.3, 0% with the fixed planner for either policy, 6% with the planner told the friction under the policy without history, 38% under the RMA policy (31 ± 10 points over the planner alone).
+- **At 10 degrees and friction 0.3 the planner helps the policy without history** (50% to 78%) and not the RMA policy (69% and 62%).
+- **A probe only:** one seed, 32 runs, policies that never trained on a slope, and only the planner told the true values, not one that estimates.
+
+**Decision (cpw, 2026-12-05): the policies are not trained on a slope.** The tilted box is the change training did not anticipate, and the point to show is that the framework handles it as it is: a policy trained on slopes would cancel the change by itself and hide the gap to adapting at the policy level only. The planner knows the tilt as it knows the rest of the course (its rollouts run on the same terrain); the policy does not see it.
+
+**The sweep** (policies as they are, nominal gravity, 64 runs per cell over two seeds; fixed / explicit / residual / true; results in `logs/mppi/tilt/`, figures by `mppi.plot_tilt`).
+
+Against the tilt, at friction 0.3 (the feet cannot hold above 16.7 degrees):
+
+| Tilt, degrees | No history | RMA |
+|---|---|---|
+| 0 | 97 / 100 / 100 / 98 | 97 / 92 / 89 / 91 |
+| 5 | 100 / 100 / 100 / 98 | 88 / 91 / 92 / 83 |
+| 10 | 50 / 83 / 58 / 86 | 55 / 72 / 55 / 59 |
+| 12.5 | 12 / 48 / 9 / 39 | 31 / 52 / 28 / 48 |
+| 15 | 0 / 6 / 0 / 5 | 6 / 44 / 3 / 38 |
+| 17.5, 20 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+
+Against friction, at 15 degrees (the feet cannot hold below 0.27):
+
+| Friction | No history | RMA |
+|---|---|---|
+| 1.0 | 97 / 97 / 98 / 98 | 86 / 83 / 83 / 88 |
+| 0.7 | 94 / 97 / 95 / 97 | 88 / 64 / 81 / 86 |
+| 0.5 | 78 / 89 / 86 / 88 | 70 / 67 / 61 / 55 |
+| 0.4 | 36 / 66 / 22 / 70 | 55 / 53 / 44 / 61 |
+| 0.35 | 3 / 16 / 6 / 22 | 27 / 41 / 14 / 59 |
+| 0.3 | 0 / 6 / 0 / 5 | 6 / 44 / 3 / 38 |
+
+- **The planner's adaptation is what handles the slope.** Under the policy without history, estimating friction lifts success from 50% to 83% at 10 degrees (33 ± 8 points), from 12% to 48% at 12.5 (36 ± 7), and from 36% to 66% at 15 degrees with friction 0.4. Its estimate is right where it matters (0.30 at takeoff for a true 0.3, 0.49 for 0.5).
+- **Adapting at the policy only gains little:** 5 ± 9 points at 10 degrees, 19 ± 7 at 12.5, 6 ± 3 at 15. The RMA policy was trained to cancel low friction on level boxes; on a slope there is nothing for it to cancel with.
+- **At the edge of what is possible, both levels are needed.** At 15 degrees and friction 0.3: neither 0%, policy only 6%, planner only 6%, both 44% (38 ± 7 points over either alone). At friction 0.35: 3 / 27 / 16 / 41%.
+- **Away from the edge, both is not the best.** The planner alone is ahead at 10 degrees (83% against 72%, 11 ± 7) and at 15 degrees with friction 0.5 and above (89 to 97% against 64 to 83%). The RMA policy is 10 points below the policy without history on a tilted box even at friction 1.0, and with explicit estimates it loses more at friction 0.7 (88% fixed, 64% explicit, 86% true); the cause of that cell is not known.
+- **The learned residual does not help here** (within noise of the fixed planner in every cell). Its features were learned on level boxes.
+- **Above the limit nothing lands** (17.5 and 20 degrees at friction 0.3), as it must.
+
+**What it supports.** A change training did not anticipate is handled at the planner level, not the policy level, and near the limit of what is possible the two levels together do what neither does alone. It does not support that both levels are better everywhere.
+
+**Repeated, with the feet counted** (2026-12-06, `logs/mppi/tilt_feet/`, the same 48 runs again, now saving `feet_on`, see 6.23). Runs are not repeatable at a fixed seed, so the repeat is a second sample; cells moved by up to 12 points. Both sweeps pooled, 128 runs per cell, friction 0.3, explicit estimates, as neither / policy only / planner only / both:
+
+| Tilt, degrees | Success, both sweeps (128) | Every foot on the box, repeat only (64) |
+|---|---|---|
+| 0 | 98 / 91 / 99 / 95 | 97 / 81 / 91 / 89 |
+| 5 | 99 / 87 / 100 / 89 | 92 / 83 / 98 / 81 |
+| 10 | 46 / 51 / 85 / 71 | 30 / 45 / 70 / 64 |
+| 12.5 | 13 / 25 / 44 / 55 | 6 / 17 / 25 / 53 |
+| 15 | 0 / 4 / 5 / 40 | 0 / 2 / 0 / 27 |
+| 17.5, 20 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+
+- **The conclusions hold with twice the runs:** the planner alone gains 39 ± 5 points at 10 degrees and 31 ± 5 at 12.5; the policy alone 5 ± 6, 12 ± 5 and 4 ± 2 (10, 12.5, 15 degrees); at 15 degrees both reach 40% against 5% for the better single level (35 ± 5). At 10 degrees the planner alone stays ahead of both (14 ± 5).
+- **They hold with the feet counted:** at friction 0.3 the two measures differ by 0 to 16 points and the order of the four methods is the same at every tilt (planner alone +40 ± 8 at 10 degrees; both 27% against 2% at 15 degrees). On a slippery box the robot slides onto it, so few landings are left hanging.
+- **Against friction at 15 degrees the feet measure is not usable as it is:** at friction 1.0 success is 92 / 88 / 94 / 92% and every foot on the box 31 / 52 / 27 / 59%. The robot does not slide, so the hind feet stay on the near edge, as in 6.23, and the measure shows that and not the slope.
+- **The RMA policy with explicit estimates is worse than with the fixed planner at friction 0.7** in both sweeps (71% against 85% pooled, 14 ± 5), and at 0.5 it is level (62% against 66%). The cause is still not known.
+- **Figures:** `mppi.plot_tilt DIR [DIR ...] --measure success|feet_on` pools directories and prints the table; `logs/mppi/tilt_pooled_against_tilt.pdf`, `logs/mppi/tilt_feet_feet_on_against_tilt.pdf`.
+
+**For the report:** success against tilt at friction 0.3 with explicit estimates is the figure; it reads the same under either measure, so the stricter one can be given in the text.
+
+### 6.23 Jumps in a row, and what "success" has counted
+
+**Status:** `probe` · 2026-12-05
+
+**Why.** cpw asked whether the planner can take several boxes in a row, as DIAL-MPC does. DIAL-MPC samples joint targets and has no policy, so a sequence is a matter of its cost. Here MPPI samples the policy's commands, so it can do what the policy can: run, jump on a trigger, stop. A sequence without new training is then run, jump, stop, run, jump.
+
+**What was added.** The course takes further landing boxes (`BoxJumpCourseCfg.next_pads`, each with its own gap, length, offset and tilt) and a landing stretch (`landing_length`): the near part of a box is for landing and stopping, and is what the policy and the planner are told of it; the rest is the run-up to the next box. The command keeps which jump the robot is on (`JumpCommand.stage`); `at_rest` and `next_jump` start the next run-up once the robot has stopped with every foot on the box. The planner's goal follows the jump, and its plan restarts. `mppi.sim_mppi --pad-length 4 --next-pad GAP LENGTH OFFSET ROLL --landing-length 1`. A course with one landing box behaves as before.
+
+**Probe** (policy without history, fixed planner, nominal physics, level boxes; a 4 m box then a 1 m box, 32 runs): every robot lands on the first box, half go on, and every one that starts the second run-up lands on the second box (14 to 16 of 32 in three runs). So the second jump is not the problem.
+
+**The half that do not go on hang off the first box by their hind feet.** The trunk touches down at the start of the box (0.13 m before it to 0.10 m past it), the front feet land on it, and the hind feet land on its near edge or miss it. The robot then rests with the trunk about 0.27 m past the start and the hind legs down the box's side, and cannot walk off.
+
+**This is what "success" has counted in every result so far:** landed, with the trunk over the box and no more than 0.1 m under standing height. At nominal physics with the fixed planner the policy without history is at 100% by that measure and 44 to 47% with every foot on the box; the RMA policy 91% and 53% (32 runs each). The evaluations now also save `feet_on` (every foot over the box and no more than 5 cm under its top) and the feet's final positions.
+
+**Where it comes from.** Training aims the trunk 0.05 to 0.3 m past the start of the box at touch-down and rewards the trunk being over the box; the planner's goal is for the trunk too.
+
+**Two changes to the planner that did not fix it** (one run each):
+
+- A goal margin of 0.3 m in place of 0.15: the touch-down point did not move (34% with every foot on).
+- A cost per second landed with a foot hanging (`--w-feet 200`): the planner stops jumping, and most robots step into the gap and stand there, which the fall check (trunk more than 0.1 m under its start) does not catch.
+
+**Open.** Whether the planner can reach deeper landings with a cost that asks for the feet at the end of the landing only, with standing in the gap counted as a fall; if not, the policy needs training with a deeper landing and a reward for the feet. The tilt sweep of 6.22 was repeated with `feet_on` recorded (`logs/mppi/tilt_feet/`): its conclusions are the same under either measure at friction 0.3, where the robot slides onto the box; at friction 1.0 the two measures are far apart (6.22).
+
+**Two tilted boxes in a row** (2026-12-06, policy without history, nominal physics, friction 1.0; a 4 m box rolled 10 degrees, then a 1 m box rolled 10 degrees the other way; 32 runs): every robot lands on the first box and 38% on the second, with the fixed planner and with the explicit one alike (every foot on at the end: 22% and 25%). A repeat of the fixed planner's run with the same seed gave 44%, so runs are not reproducible run to run and a robot cannot be picked for a video from an earlier run. The loss is the same one as on level boxes (about half go on there): hind feet off the first box. One run that finishes both is recorded in `logs/mppi/seq_tilt/nh_roll10_seed2_nominal.mp4` (`--pad-roll 10 --next-pad 0.5 1.0 0.0 -10 --num-envs 1 --seed 2`; seed 1 stopped on the first box).
+
+**Why the hind feet hang, and a planner setting that lands them** (2026-12-06). cpw asked why the robot cannot land cleanly. It is not the policy:
+
+- *The policy lands where it is told.* With the training coach in place of the planner (nominal physics, gap 0.5 m, run-up 2.5 m/s, the coach's random steering off, 64 runs), aiming the trunk 0.1 m past the start of the box leaves every foot on it in 55% of runs; 0.2 m, 88%; 0.3 m, 92%; 0.4 to 0.7 m, 98 to 100%. The rearmost hind foot ends about 0.18 m behind the trunk. The deeper aims need a take-off speed of 1.9 to 2.5 m/s, and the policy follows it.
+- *The planner does not choose the take-off speed.* Its cost is the trunk's distance from the box shrunk by 0.15 m; landing 0.1 m deeper changes the cost by about 1 and the temperature is 3. The take-off speed stays near the plan's starting value: 1.35 m/s at take-off (start 1.2), so the trunk rests 0.27 m into the box and the hind feet are on its edge. Started at 2.0 it takes off at 2.07.
+
+Settings tried (policy without history, fixed planner, nominal physics, one 1 m box, 32 runs each; trunk success, every foot on): as it was 100%, 50%; goal margin 0.4 m 100%, 31%; margin 0.4 and temperature 1 81%, 59%; margin 0.4 and terminal weight 50, 78%, 59%; with 200, 81%, 69%; starting take-off speed 2.0 (`--start-vz`) 100%, 78%; 2.3, 100%, 91%; **2.0 with margin 0.4, 100%, 97%; and with terminal weight 20 too (`--start-vz 2.0 --goal-margin 0.4 --w-terminal 20`), 100%, 100%.** A sharper cost alone makes the planner miss the box in a fifth of the runs; the starting value does most of the work.
+
+With that setting the two tilted boxes above go from 38% to 97% (every foot on, both boxes), and three 3 m boxes rolled 10, -10 and 10 degrees are landed on in 100%, 88% and 88% of 32 runs (`logs/mppi/seq_tilt/three_tilted_boxes_demo.mp4`, `--pad-length 3 --pad-roll 10 --next-pad 0.5 3 0 -10 --next-pad 0.5 3 0.5 10 --landing-length 1`).
+
+**It is not a setting for changed physics.** A starting take-off speed of 2.0 alone, at gravity 7 and friction 0.3: the fixed planner jumps over the 1 m box in every run (0%, from 58%) and the explicit one is at 84% (from 98%); at gravity 12 both are at 100% (from 75% and 91%), with every foot on in 47% and 38%. So the starting take-off speed moves the main table's cells by more than the planner's adaptation does in some of them, which is the same weakness as the dependence on the re-planning period in 6.24: the planner's take-off speed is mostly where it started. The report's tables were run with the start at 1.2 and the margin at 0.15. Open: a cost that makes the planner choose the take-off speed at every gravity (it should not need a starting value to land deep), then the main table again.
+
+**Shorter, steeper, and without the stop** (2026-12-06, the setting above, nominal physics, three boxes rolled +t, -t, +t, 32 runs; boxes landed on, first / second / third). The robot waited on each box because the next run-up started only once it had stood still for 0.5 s (`JumpCommand.at_rest`); `--pause 0` starts it as soon as every foot is on the box.
+
+| Boxes | Pause 0.5 s | No pause |
+|---|---|---|
+| 3 m, 10 degrees | 100 / 88 / 88 | not run |
+| 2.5 m, 20 degrees | 100 / 97 / 66 | 100 / 100 / 91 |
+| 2 m, 20 degrees | 100 / 66 / 38 | 100 / 53 / 38 |
+| 2 m, 15 degrees | 100 / 31 / 9 | not run |
+| 1.5 m, 20 degrees | not run | 100 / 16 / 0 |
+
+Going on without stopping is better, not worse, at 2.5 m; 2.5 m is the shortest box that works either way. Videos, one picked run each: `logs/mppi/seq_tilt/three_tilted_boxes_20deg_demo.mp4` (pause) and `norest_len2.5_roll20_seed2_nominal.mp4` (no pause, three boxes in about 7 s).
+
+**Jumps in a row do not make the case for "both adapt"** (2026-12-06; gravity 7, friction 0.3, 10 N sideways, the deeper-landing setting, 32 runs; `logs/mppi/showcase/`). One 1 m box, fixed / residual planner: policy without history 0% / 91%, RMA 0% / 100%. Three level 2.5 m boxes with the pause, boxes landed on: without history 6 / 0 / 0 (fixed) and 81 / 31 / 9 (residual); RMA 6 / 0 / 0 and 100 / 47 / 16. The product of single-jump rates predicted 91% against 51% for three boxes; measured, both is at 16% and the planner alone at 9%, so at friction 0.3 stopping and starting again on a 2.5 m box fails for every combination. On one box the deeper-landing setting also narrows the step from planner only to both (91% to 100%; it was 80% to 97% in 6.19).
+
+### 6.24 How long the planner takes, and how long it may take
+
+**Status:** `measured` · 2026-12-06
+
+**Why.** A comment on the preliminary report asks three things: that MPPI's compute time be well under the control rate (for example under 10 ms for 50 Hz control), that the planner and policy be tested on damages seen and not seen in training, and why a Go1 and not a Go2. cpw: no tests on a real robot are planned.
+
+**How long a re-plan takes** (`mppi.sim_mppi`, one robot, RTX 5080 with nothing else on it):
+
+| Planner | Per re-plan |
+|---|---|
+| 256 samples, 2 s horizon (as evaluated) | 0.73 s |
+| 16 samples | 0.63 s |
+| 1024 samples | 0.84 s |
+| 256 samples, 1 s horizon | 0.36 s (the one robot did not land) |
+| 256 samples, copies' physics step 0.01 s in place of 0.005 | 0.55 s |
+
+- **The time is set by the rollout's length, not by the samples:** 100 policy steps one after the other, about 7 ms each, whatever the number of copies. With 32 robots at once a re-plan takes 2.1 s.
+- **The budget is the re-plan period, not the control step.** The policy closes the 50 Hz loop; the planner sends commands every 0.1 s. So the planner is 7 times over its budget, not 70.
+- **Every evaluation so far has the simulation wait for the planner.** No result before this section includes any planning time.
+
+**What was added.** `mppi.sim_mppi --plan-delay d`: a plan comes into force d policy steps after the state it was computed from, the robot follows the plan before it until then, and the planner re-plans no more often than every d steps (one plan is computed at a time). With `--foresee-delay` (default) the rollouts first follow the plan in force for the d steps, so the plan is for when it arrives; `--no-foresee-delay` plans as if it applied at once. `mppi.plot_plan_delay` prints the tables and draws the figure (`logs/mppi/plan_delay.pdf`). Runs are in `logs/mppi/plan_delay/`.
+
+**Success against the planning time** (64 runs per cell, gap 0.5 m; the delay foreseen):
+
+| Time per plan, s | Nominal, no history, fixed | Gravity 7, friction 0.3, no history: fixed / explicit / residual | Same, RMA: fixed / explicit / residual |
+|---|---|---|---|
+| 0 | 100 | 58 / 98 / 94 | 100 / 100 / 95 |
+| 0.02 | 100 | 52 / 100 / 95 | 100 / 98 / 100 |
+| 0.04 | 100 | 62 / 98 / 98 | 98 / 97 / 97 |
+| 0.06 | 100 | 67 / 97 / 98 | 94 / 98 / 98 |
+| 0.10 | 100 | 77 / 92 / 94 | 100 / 98 / 100 |
+| 0.14 | 100 | 89 / 100 / 100 | 100 / 100 / 100 |
+| 0.20 | 72 | 98 / 98 / 98 | 100 / 98 / 100 |
+| 0.30 | 6 | 50 / 41 / 30 | 47 / 30 / 31 |
+| 0.50 | 3 | 2 / 3 / 5 | 25 / 28 / 30 |
+
+Gravity 12, friction 1.0 (no history, fixed / explicit / residual): 75 / 91 / 86% with no delay, 72 / 81 / 89% at 0.10 s, 50 / 56 / 66% at 0.14 s.
+
+Not foreseeing the delay (no history): nominal 100 / 97 / 52% at 0.04 / 0.10 / 0.20 s; gravity 7, friction 0.3: 47 / 98 / 94%, 69 / 95 / 95%, 92 / 100 / 98%.
+
+No delay, a longer time between re-plans (no history, fixed / explicit / residual):
+
+| Between re-plans, s | Nominal (fixed) | Gravity 7, friction 0.3 | Gravity 12, friction 1.0 |
+|---|---|---|---|
+| 0.1 | 100 | 58 / 98 / 94 | 75 / 91 / 86 |
+| 0.2 | 97 | 94 / 95 / 97 | 36 / 45 / 42 |
+| 0.3 | 64 | 91 / 95 / 92 | |
+| 0.5 | 28 | 19 / 20 / 6 | |
+
+- **Up to 0.1 s per plan little is lost; from 0.3 s the jump fails.** Gravity 12 is the first to go: at 0.14 s it has lost 20 to 35 points, where the other two cases have lost nothing; at 0.2 s the nominal case is at 72%. A re-plan takes 0.73 s, so the planner would have to be about 7 times faster to run as evaluated.
+- **Most of the loss is from re-planning less often, not from the plan being late:** with no delay and 0.5 s between re-plans the nominal case is at 28%. MPPI makes one update per re-plan, and the run-up lasts about 2 s, so a slow planner has few updates before the jump.
+- **Foreseeing the delay helps where it could be told apart:** nominal at 0.2 s, 72% against 52% (20 ± 8).
+- **With a slow planner the RMA policy keeps more:** at 0.5 s per plan 25 to 30% against 2 to 5% without history.
+- **The fixed planner's loss at gravity 7 and friction 0.3 depends on how often it re-plans.** Re-planning every 0.2 s it is at 94% (58% every 0.1 s), and the adaptive planners gain nothing there. This is not a better setting: at gravity 12 the same change takes every planner from 75 to 91% down to 36 to 45%. With fewer updates the plan stays nearer the one it starts from (run at 1.5 m/s, take off at 1.2 m/s), a gentler jump, which suits low gravity and falls short at high gravity. Over the two cells: fixed 66% every 0.1 s and 65% every 0.2 s; explicit estimates every 0.1 s, 95%. So the adaptive planners' gain is not from the re-plan period, but the size of the fixed planner's loss in one cell is.
+- **Every foot on the box moves with the re-plan period too** (fixed planner, every 0.1 s and every 0.2 s): nominal 45% and 78%; gravity 7, friction 0.3, 23% and 86%; gravity 12, 64% and 33%.
+
+**The other two questions.**
+
+- **Seen and unseen.** Inside the policies' training ranges: gravity 7 to 12, trunk mass, friction down to 0.35 (the evaluations' 0.3 is just under). Outside: a constant pull (for the policies not trained with one), and the tilted landing box (6.22), which neither policy saw. The proposal's damages (motor faults) are still future work; the report now says so where it sets up the experiments.
+- **Why the Go1.** mjlab ships the Go1 with its actuator parameters and no Go2. Nothing in the method is specific to the robot; a Go2 would mean both policies trained again and every sweep run again, with no real robot to gain it for.
+
+**Open.** A planner that fits 0.1 s: a shorter rollout (1 s takes 0.36 s but did not land in one try), a coarser physics step in the copies, or several MPPI updates per re-plan on a faster rollout. Not started.
+
+### 6.25 Tilted boxes in a row as the main result
+
+**Status:** `measured` · 2026-12-06
+
+**Decision (cpw, 2026-12-06).** The main result and the demo are jumps in a row over tilted boxes. The planner with the learned residual is the method; the one with explicit estimates is a comparison that is told the kind of change, not a main result. The claim: a policy, also one that adapts (RMA), fails on a change its training left out, and with the planner adapting online the same policy succeeds.
+
+**Course and setting.** Three 2.5 m boxes rolled 20, -20 and 20 degrees, gap 0.5 m, no pause between jumps, the planner set to land deeper (6.23): `--pad-length 2.5 --pad-roll 20 --next-pad 0.5 2.5 0.0 -20 --next-pad 0.5 2.5 0.5 20 --landing-length 1.0 --pause 0 --start-vz 2.0 --goal-margin 0.4 --w-terminal 20`. Friction stays 1.0: on a slope with low friction the residual planner does not help (6.22), and at 20 degrees a foot needs 0.36. Neither the policies nor the residual's features were trained on a tilted box or on a pull.
+
+**Screen** (32 runs per cell, all three boxes landed on, %; neither = policy without history with the fixed planner, policy only = RMA with the fixed planner, planner only = without history with the residual planner, both = RMA with the residual planner; `logs/mppi/tilt_seq/`):
+
+| Condition | Neither | Policy only | Planner only | Both |
+|---|---|---|---|---|
+| Nominal | 81 | 91 | 78 | 88 |
+| 10 N sideways (not in training) | 16 | 19 | 69 | 94 |
+| Gravity 7 | 78 | 66 | 91 | 81 |
+| Gravity 12 | 41 | 72 | 44 | 84 |
+
+- **With the pull, both is far ahead:** 94% against 69% for the planner alone (25 ± 9 points on 32 runs) and under 20% for the other two. In a row the step is larger than on one box (80% to 97% in 6.19).
+- **At gravity 12 the policy's level does the work** (72% and 84% against 41% and 44%), and the planner adds 12 points to it.
+- **At gravity 7 the planner alone is ahead** (91% against 81%; within 1.2 standard errors on 32 runs).
+- **The worst condition of each:** neither 16%, policy only 19%, planner only 44%, both 81%.
+- The RMA policy is not behind on this course at nominal physics (91% and 88% against 81% and 78%), as it was on one tilted box (6.22).
+
+**Main table** (all three boxes landed on, % ± one standard error; fixed and residual 96 runs with the screen's, explicit and true 64; `logs/mppi/tilt_seq/` and `main/` under it):
+
+| Condition | Policy | Fixed | Explicit | Residual | True |
+|---|---|---|---|---|---|
+| 10 N sideways | No history | 14 ± 3 | 14 ± 4 | 76 ± 4 | 69 ± 6 |
+| 10 N sideways | RMA | 34 ± 5 | 34 ± 6 | 91 ± 3 | 86 ± 4 |
+| Gravity 12 | No history | 40 ± 5 | 31 ± 6 | 46 ± 5 | 38 ± 6 |
+| Gravity 12 | RMA | 75 ± 4 | 86 ± 4 | 82 ± 4 | 88 ± 4 |
+| Gravity 7 | No history | 66 ± 5 | 72 ± 6 | 90 ± 3 | 78 ± 5 |
+| Gravity 7 | RMA | 64 ± 5 | 78 ± 5 | 84 ± 4 | 84 ± 5 |
+| Nominal | No history | 86 ± 3 | 81 ± 5 | 79 ± 4 | 81 ± 5 |
+| Nominal | RMA | 89 ± 3 | 84 ± 5 | 78 ± 4 | 91 ± 4 |
+| Gravity 12 and 10 N sideways (64 runs every cell) | No history | 8 ± 3 | 5 ± 3 | 42 ± 6 | 39 ± 6 |
+| Gravity 12 and 10 N sideways | RMA | 38 ± 6 | 47 ± 6 | 72 ± 6 | 73 ± 6 |
+| Gravity 7 and 10 N sideways (64) | No history | 2 ± 2 | 3 ± 2 | 75 ± 5 | 77 ± 5 |
+| Gravity 7 and 10 N sideways | RMA | 5 ± 3 | 8 ± 3 | 80 ± 5 | 81 ± 5 |
+| 5 N sideways (64) | No history | 59 ± 6 | 48 ± 6 | 78 ± 5 | 81 ± 5 |
+| 5 N sideways | RMA | 72 ± 6 | 83 ± 5 | 84 ± 5 | 88 ± 4 |
+| 15 N sideways (64) | No history | 0 | 0 | 59 ± 6 | 69 ± 6 |
+| 15 N sideways | RMA | 0 | 0 | 78 ± 5 | 72 ± 6 |
+
+As neither / policy only / planner only / both, with the residual planner: pull 14 / 34 / 76 / 91, gravity 12 40 / 75 / 46 / 82, gravity 7 66 / 64 / 90 / 84, nominal 86 / 89 / 79 / 78, gravity 12 with the pull 8 / 38 / 42 / 72, gravity 7 with the pull 2 / 5 / 75 / 80, 5 N 59 / 72 / 78 / 84, 15 N 0 / 0 / 59 / 78. The worst condition of each over the eight: 0, 0, 42, 72.
+
+- **Over the size of the pull** (0, 5, 10, 15 N): neither 86 / 59 / 14 / 0, policy only 89 / 72 / 34 / 0, planner only 79 / 78 / 76 / 59, both 78 / 84 / 91 / 78. With a fixed planner nothing is left at 15 N; both stays level, and its step over the planner alone grows (6, 15, 19 points at 5, 10, 15 N).
+- **Gravity 7 with the pull needs the planner only** (75%, 80% with both): at low gravity the policy without history jumps well enough.
+
+- **Gravity 12 with the pull is the condition that needs both** (2026-12-07): each level alone is at about 40% and the two together at 72%, 30 ± 8 points over the better one and level with the planner told the true gravity and pull (73%). One part of the change is in the policy's training and one is not.
+
+- **Each level alone has a condition it fails, and they are different ones.** The policy alone fails the pull (34%), which its training did not have. The planner alone fails gravity 12 (46%, and 38% told the true gravity): the policy without history cannot make the jump there whatever is planned. Both stays at 78% or more in the first four conditions.
+- **With the pull, both is 15 ± 5 points over the planner alone** (25 on the screen's 32 runs) and 57 over the policy alone.
+- **Both is not first in every cell.** At gravity 7 the planner alone is at 90% against 84% (6 ± 5). At nominal physics the residual planner costs about 10 points with either policy (89% to 78% with RMA, 11 ± 5): a correction fitted where nothing has changed.
+- **The explicit estimates are a fair comparison and no more:** nothing for the pull, which they cannot express (the same as fixed to the point); level with the residual at gravity 12 with RMA (86% against 82%); behind it at gravity 7 without history (72% against 90%).
+- The residual planner is level with the planner told the true values, or ahead of it (gravity 7 without history, 90% against 78%, 12 ± 6; not explained).
+- Not run on this course: low friction (the residual planner does not help on a slope with low friction, 6.22), a mass change.
+- Figure: `uv run python -m mppi.plot_tilt_seq logs/mppi/tilt_seq logs/mppi/tilt_seq/main --conditions nominal g7 g12 side10 g12side10 --sweep 0:nominal 5:side5 10:side10 15:side15 --out logs/mppi/tilt_seq_sweep.pdf` (the report's `tilt_seq.pdf` is the same with `--size 5.2 2.4`).
+
+**Video,** four rows, one robot each, each re-recorded at the next seed until it showed the outcome usual for its cell (the first seed did for all four), the cell's rate in each label: `logs/mppi/seq_tilt/tilt_seq_side10_rows.mp4`. The bottom row (both) was recorded again with one more condition, see next.
+
+**The residual planner sometimes predicts a slide off the box that does not happen** (cpw saw it in the first video's bottom row: the plan's predicted path ran off the low side of the box after the landing, and the robot stayed). The drawn path is the plan's rollout in the planner's copies, 2 s ahead, from the last re-plan before take-off; success is counted on the robot, not on it. Logged for 32 runs per policy with the pull (the prediction's last point more than 0.15 m under the box's height counts as off; residual planner):
+
+| Box | RMA: predicted off | of those, the robot stayed | No history: predicted off | of those, stayed |
+|---|---|---|---|---|
+| 1 (pull downhill) | 6 of 32 | 6 | 0 of 32 | 0 |
+| 2 (pull uphill) | 4 of 32 | 0 | 4 of 32 | 1 |
+| 3 (pull downhill) | 5 of 27 | 3 | 3 of 26 | 1 |
+
+So with the RMA policy's features, where the pull points down the slope, about one prediction in five slides off although the robot holds; with the features of the policy without history it is rare. On one tilted 1 m box under coach-like plans the same copies predict the outcome right (`mppi.check_jump_prediction --pad-roll 20 --pull 0 -10 0`: 100% of 396 predictions made within 0.3 s of take-off, both policies), so it shows with the deeper landings of this planner setting or with the planner's own plans; not separated. The video's bottom row is now a run whose three predictions stay on the boxes (the second seed tried), which is the usual case.
+
+**Blender renders** (cpw, 2026-12-07: everything that shows the simulation is rendered in Blender, the demos included). `mppi/blender_scene.py` now draws the planner's goal on every landing box's own tilted top (`--landing-length 1.0 --goal-margin 0.4`), has a weak sun so that the boxes ahead of the spot show (`--sun 0.8`), and renders one still with the robot at several frames (`--ghosts`, the report's Fig. 1, `notes/report2/scene_seq_blender.jpg`). Five runs were recorded again with `--export` (each at the next seed until it showed its cell's usual outcome; the two with the residual planner also had to have predictions that stay on the boxes) and rendered with `--eye -2.8 -3.2 2.1 --target 1.5 0.25 0.1`, 400 frames each, about 11 minutes a clip:
+
+- `logs/mppi/blender/tilt_seq_side10_rows.mp4`: the four combinations under the 10 N pull, in rows, with their rates.
+- `logs/mppi/blender/three_tilted_boxes.mp4`: the course at nominal physics, policy without history, fixed planner.
+
+The recordings and frames are in the session's scratchpad only. The videos from MuJoCo's renderer in `logs/mppi/seq_tilt/` are superseded.
+

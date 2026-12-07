@@ -35,6 +35,7 @@ from mjlab.tasks.box_jump.course import (
   DEMO_FRICTION_RANGE,
   DEMO_GRAVITY_RANGE,
   BoxJumpCourseCfg,
+  NextPadCfg,
   box_jump_terrain,
 )
 from mjlab.tasks.box_jump.mdp import JumpCommand, JumpCommandCfg, JumpPhase
@@ -92,6 +93,21 @@ def course_of(args: argparse.Namespace) -> BoxJumpCourseCfg:
   offset = getattr(args, "pad_offset", None)
   if offset is not None:
     course = replace(course, pad_offset_y=offset)
+  roll, pitch = getattr(args, "pad_roll", 0.0), getattr(args, "pad_pitch", 0.0)
+  if roll or pitch:
+    course = replace(course, pad_roll=roll, pad_pitch=pitch)
+  length = getattr(args, "pad_length", None)
+  if length is not None:
+    course = replace(course, pad_length_range=(length, length))
+  more = getattr(args, "next_pad", None)
+  if more:
+    pads = tuple(
+      NextPadCfg(gap=g, length=long, offset_y=y, roll=tilt) for g, long, y, tilt in more
+    )
+    course = replace(course, next_pads=pads)
+  landing = getattr(args, "landing_length", None)
+  if landing is not None:
+    course = replace(course, landing_length=landing)
   return course
 
 

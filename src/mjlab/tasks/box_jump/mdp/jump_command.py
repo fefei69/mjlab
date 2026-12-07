@@ -11,6 +11,9 @@ trigger point and the take-off speed instead, through `set_plan`.
 
 The term also tracks each episode's phase (run, take-off, flight, landed), the
 velocity at lift-off, and whether the robot came to rest on the landing box.
+
+On a course with further landing boxes, `next_jump` starts the run-up to the
+next one from the box the robot has landed on.
 """
 
 from __future__ import annotations
@@ -51,6 +54,10 @@ class JumpCommand(CommandTerm):
     n, device = self.num_envs, self.device
     self.cmd = torch.zeros(n, 4, device=device)
     self.phase = torch.zeros(n, dtype=torch.long, device=device)
+    self.stage = torch.zeros(n, dtype=torch.long, device=device)
+    """Which jump the robot is on: 0 for the first landing box."""
+    self._run_start = torch.zeros(n, dtype=torch.long, device=device)
+    """Episode step at which the run-up to the current jump started."""
     self.run_speed = torch.zeros(n, device=device)
     self.landing_offset = torch.zeros(n, device=device)
     self.takeoff_cmd = torch.zeros(n, 2, device=device)
@@ -85,11 +92,23 @@ class JumpCommand(CommandTerm):
     generator = terrain.cfg.terrain_generator if terrain is not None else None
     rows = generator.num_rows if generator is not None else 1
     layouts = [cfg.course.layout(r / max(rows - 1, 1)) for r in range(rows)]
-    self._edge = torch.tensor([lay.edge for lay in layouts], device=device)
-    self._pad_start = torch.tensor([lay.pad_start for lay in layouts], device=device)
-    self._pad_end = torch.tensor([lay.pad_end for lay in layouts], device=device)
-    self._pad_half_width = layouts[0].pad_half_width
-    self._pad_y = layouts[0].pad_y
+
+    def table(values) -> torch.Tensor:
+      return torch.tensor(values, dtype=torch.float32, device=device)
+
+    # By (row, jump): the edge jumped from and the box jumped onto.
+    self._edge = table(
+      [[lay.edge, *(pad.end for pad in lay.pads[:-1])] for lay in layouts]
+    )
+    self._pad_start = table([[pad.start for pad in lay.pads] for lay in layouts])
+    self._pad_end = table([[pad.end for pad in lay.pads] for lay in layouts])
+    self._land_end = table([[pad.land_end for pad in lay.pads] for lay in layouts])
+    # By jump: the boxes sit and tilt the same way at every difficulty.
+    pads = layouts[0].pads
+    self.num_jumps = len(pads)
+    self._pad_half_width = pads[0].half_width
+    self._pad_y = table([pad.y for pad in pads])
+    self._pad_normal = table([[row[2] for row in pad.tilt] for pad in pads])
 
     for name in ("jumped", "takeoff_vz_error", "on_pad"):
       self.metrics[name] = torch.zeros(n, device=device)
@@ -108,9 +127,17 @@ class JumpCommand(CommandTerm):
     return levels
 
   def course(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Edge, landing-box start and end, along +x from each spawn point."""
-    levels = self._levels()
-    return self._edge[levels], self._pad_start[levels], self._pad_end[levels]
+    """The current jump's edge and the start and end of where to land on its
+    box, along +x from each spawn point."""
+    at = (self._levels(), self.stage)
+    return self._edge[at], self._pad_start[at], self._land_end[at]
+
+  def landing_region(self) -> tuple[torch.Tensor, ...]:
+    """Where to land and stop on the current jump's box: x from, x to, y from,
+    y to, relative to each spawn point."""
+    _, x0, x1 = self.course()
+    y = self._pad_y[self.stage]
+    return x0, x1, y - self._pad_half_width, y + self._pad_half_width
 
   def position(self) -> torch.Tensor:
     """Trunk position relative to the spawn point (the top of the long box)."""
@@ -154,15 +181,69 @@ class JumpCommand(CommandTerm):
         value[dst_ids] = other[src_ids]
 
   def on_pad(self) -> torch.Tensor:
-    """Trunk above the landing box and not below its top."""
-    _, pad_start, pad_end = self.course()
+    """Trunk above the current jump's landing box and not below its top."""
+    at = (self._levels(), self.stage)
+    pad_start, pad_end = self._pad_start[at], self._pad_end[at]
     pos = self.position()
+    dx = pos[:, 0] - (pad_start + pad_end) / 2
+    dy = pos[:, 1] - self._pad_y[self.stage]
+    # The top under the trunk, from the tilted top's normal.
+    nx, ny, nz = self._pad_normal[self.stage].unbind(-1)
+    top = -(nx * dx + ny * dy) / nz
     return (
       (pos[:, 0] > pad_start)
       & (pos[:, 0] < pad_end)
-      & ((pos[:, 1] - self._pad_y).abs() < self._pad_half_width)
-      & (pos[:, 2] > 0.1)
+      & (dy.abs() < self._pad_half_width)
+      & (pos[:, 2] > 0.1 + top)
     )
+
+  def _feet_over_pad(self) -> tuple[torch.Tensor, torch.Tensor]:
+    """Whether each foot is over the current jump's landing box, (N, feet), and
+    its height above the plane of the box's top."""
+    at = (self._levels(), self.stage)
+    pad_start, pad_end = self._pad_start[at][:, None], self._pad_end[at][:, None]
+    feet = self.robot.data.site_pos_w[:, self._foot_sites]
+    feet = feet - self._env.scene.env_origins[:, None]
+    dx = feet[..., 0] - (pad_start + pad_end) / 2
+    dy = feet[..., 1] - self._pad_y[self.stage][:, None]
+    nx, ny, nz = self._pad_normal[self.stage][:, None].unbind(-1)
+    over = (
+      (feet[..., 0] > pad_start)
+      & (feet[..., 0] < pad_end)
+      & (dy.abs() < self._pad_half_width)
+    )
+    return over, feet[..., 2] + (nx * dx + ny * dy) / nz
+
+  def feet_on_pad(self, below: float = 0.05) -> torch.Tensor:
+    """Every foot over the current jump's landing box and no more than `below`
+    under its top, m: none hanging off an edge."""
+    over, above = self._feet_over_pad()
+    return (over & (above > -below)).all(dim=-1)
+
+  def foot_hanging(self, below: float = 0.05) -> torch.Tensor:
+    """Landed with a foot more than `below` under the landing box's top, m: off
+    one of its edges."""
+    _, above = self._feet_over_pad()
+    return (self.phase == JumpPhase.LANDED) & (above < -below).any(dim=-1)
+
+  def at_rest(self, after: float = 0.5, speed: float = 0.3) -> torch.Tensor:
+    """Landed on the current jump's box, with every foot on it, at least `after`
+    seconds ago and now slower than `speed`, m/s: ready for `next_jump`, if a
+    box follows."""
+    planar = self.robot.data.root_link_lin_vel_w[:, :2].norm(dim=-1)
+    return (
+      self.success
+      & self.feet_on_pad()
+      & (self.landed_steps * self._env.step_dt >= after)
+      & (planar < speed)
+      & (self.stage < self.num_jumps - 1)
+    )
+
+  def next_jump(self, env_ids: torch.Tensor) -> None:
+    """Start the run-up to the next landing box, from the box landed on."""
+    self.stage[env_ids] += 1
+    self._run_start[env_ids] = self._env.episode_length_buf[env_ids]
+    self._start_run(env_ids)
 
   def _gravity(self) -> torch.Tensor:
     name = self.cfg.physics_event
@@ -188,7 +269,13 @@ class JumpCommand(CommandTerm):
     pass
 
   def _resample_command(self, env_ids: torch.Tensor) -> None:
-    """A new episode: back to running, with a new speed and landing point."""
+    """A new episode: back to the first jump."""
+    self.stage[env_ids] = 0
+    self._run_start[env_ids] = 0
+    self._start_run(env_ids)
+
+  def _start_run(self, env_ids: torch.Tensor) -> None:
+    """Back to running, with a new speed and landing point."""
     cfg = self.cfg
     n = len(env_ids)
     r = torch.rand(n, device=self.device)
@@ -306,8 +393,8 @@ class JumpCommand(CommandTerm):
         self._planar_noise[due] = draw
 
     # The command for each phase.
-    t = self._env.episode_length_buf.float() * self._env.step_dt
-    run = torch.minimum(self.run_speed, cfg.run_accel * t)
+    steps = self._env.episode_length_buf - self._run_start
+    run = torch.minimum(self.run_speed, cfg.run_accel * steps * self._env.step_dt)
     jumping = (self.phase == JumpPhase.TAKEOFF) | (self.phase == JumpPhase.FLIGHT)
     landed = self.phase == JumpPhase.LANDED
     vx = torch.where(jumping, self.takeoff_cmd[:, 0], run)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mujoco
+import numpy as np
 import pytest
 import torch
 from conftest import get_test_device
@@ -15,7 +16,11 @@ from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.scene import Scene, SceneCfg
 from mjlab.sim.sim import Simulation, SimulationCfg
 from mjlab.tasks.box_jump.config.go1.env_cfgs import HISTORY_LENGTH
-from mjlab.tasks.box_jump.course import BoxJumpCourseCfg, box_jump_terrain
+from mjlab.tasks.box_jump.course import (
+  BoxJumpCourseCfg,
+  NextPadCfg,
+  box_jump_terrain,
+)
 from mjlab.tasks.box_jump.mdp import JumpCommand, JumpPhase, physics_change
 from mjlab.tasks.box_jump.rma import RmaStudent, RmaTeacher
 from mjlab.tasks.registry import load_env_cfg
@@ -87,6 +92,64 @@ def test_landing_box_can_sit_off_the_centre_line():
   assert course.layout(0.0).pad_y == 0.5
   # The tile is wide enough for the shifted box and its margin.
   assert course.size[1] >= course.pad_width + 2 * 0.5 + 2 * course.margin
+
+
+def test_tilted_landing_box_has_the_top_its_layout_gives():
+  course = BoxJumpCourseCfg(pad_offset_y=0.5, pad_roll=15.0, pad_pitch=5.0)
+  terrain = box_jump_terrain(course, num_rows=1)
+  assert terrain.terrain_generator is not None
+  generator = TerrainGenerator(terrain.terrain_generator)
+  spec = mujoco.MjSpec()
+  generator.compile(spec)
+  model = spec.compile()
+  data = mujoco.MjData(model)
+  mujoco.mj_forward(model, data)
+  origin = generator.terrain_origins[0, 0]
+  layout = course.layout(0.0)
+  centre_x = origin[0] + (layout.pad_start + layout.pad_end) / 2
+  centre_y = origin[1] + layout.pad_y
+  geom = np.zeros(1, dtype=np.int32)
+  for dx, dy in ((0.0, 0.0), (0.2, 0.0), (0.0, 0.25), (-0.2, -0.25)):
+    start = np.array([centre_x + dx, centre_y + dy, 3.0])
+    down = np.array([0.0, 0.0, -1.0])
+    distance = mujoco.mj_ray(model, data, start, down, None, True, -1, geom)
+    assert 3.0 - distance == pytest.approx(course.height + layout.pad_top(dx, dy))
+  # The centre of the top stays at the course height; the side toward the
+  # run-up's centre line is the low one, and the far end is lower than the near.
+  assert layout.pad_top(0.0, 0.0) == 0.0
+  assert layout.pad_top(0.0, -0.25) < 0.0 < layout.pad_top(0.0, 0.25)
+  assert layout.pad_top(0.2, 0.0) < 0.0
+
+
+def test_course_goes_on_to_further_landing_boxes():
+  more = (NextPadCfg(gap=0.4, length=1.5, offset_y=-0.3, roll=10.0),)
+  course = BoxJumpCourseCfg(
+    pad_length_range=(4.0, 4.0), pad_offset_y=0.5, next_pads=more, landing_length=1.0
+  )
+  first, second = course.layout(0.0).pads
+  # Each box starts a gap after the one before it; only its near part is for
+  # landing, unless the box is shorter than that.
+  assert second.start == pytest.approx(first.end + 0.4)
+  assert second.end - second.start == pytest.approx(1.5)
+  assert (first.y, second.y) == (0.5, -0.3)
+  assert first.land_end == pytest.approx(first.start + 1.0)
+  assert second.land_end == pytest.approx(second.start + 1.0)
+  assert first.top(0.0, 0.3) == 0.0 and second.top(0.0, 0.3) > 0.0
+  terrain = box_jump_terrain(course, num_rows=1)
+  assert terrain.terrain_generator is not None
+  spec = mujoco.MjSpec()
+  TerrainGenerator(terrain.terrain_generator).compile(spec)
+  model = spec.compile()
+  # The course's boxes are the ones 1 m wide: their half lengths.
+  boxes = (model.geom_type == mujoco.mjtGeom.mjGEOM_BOX) & (
+    abs(model.geom_size[:, 1] - 0.5) < 1e-6
+  )
+  assert sorted(model.geom_size[boxes][:, 0].round(4)) == pytest.approx(
+    [0.75, 2.0, 3.0]
+  )
+  # The tile holds the longer course and the box furthest to a side.
+  assert course.tile_size()[0] >= 6.0 + 0.5 + 4.0 + 0.4 + 1.5 + 2 * course.margin
+  assert course.tile_size()[1] >= course.pad_width + 2 * 0.5 + 2 * course.margin
 
 
 def test_gravity_can_differ_per_world(device):

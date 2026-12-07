@@ -214,6 +214,7 @@ def main() -> None:
   )
   p.add_argument("--gap", type=float, default=0.5)
   p.add_argument("--pad-offset", type=float, default=0.0)
+  p.add_argument("--pad-roll", type=float, default=0.0, help="Tilt, degrees.")
   p.add_argument("--save", type=Path, default=None)
   p.add_argument("--load", type=Path, default=None, help="Report a saved run.")
   p.add_argument("--device", default="cuda:0")
