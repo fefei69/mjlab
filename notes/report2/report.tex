@@ -42,12 +42,12 @@ learning) with an adaptation module that estimates a latent of the dynamics
 from half a second of history, as in RMA. Neither level was trained on a
 tilted box. Each level alone fails a different condition. Under a sideways
 pull that no training included, the adapting policy with a fixed planner
-lands on all three boxes in 34\% of runs, and in 91\% once the planner adapts
+lands on all three boxes in 31\% of runs, and in 90\% once the planner adapts
 too. At high gravity, which training covered, the adapting planner alone
-reaches 46\% and the two together 82\%. With high gravity and the pull at
-once, each level alone reaches about 40\% and the two together 72\%. Over
+reaches 48\% and the two together 84\%. With high gravity and the pull at
+once, each level alone reaches about 40\% and the two together 77\%. Over
 eight conditions the worst is 0\% when neither level adapts or the policy
-alone does, 42\% for the planner alone, and 72\% with both.
+alone does, 41\% for the planner alone, and 75\% with both.
 \end{abstract}
 
 \section{Introduction}
@@ -296,9 +296,11 @@ only with all four feet on it, and must be on the third, not fallen, after
 9~s. We compare four planners that differ only in the physics of their
 copies: \emph{fixed} (nominal), \emph{explicit} estimates, the
 \emph{residual}, and the \emph{true} gravity and pull as an upper reference.
-A cell has 64 runs, or 96 for the fixed and residual planners in the first
-four conditions of Table~\ref{tab:main}, so one standard error is 3 to 6
-points. Pulls of 5 and 15~N are in Fig.~\ref{fig:bars} only.
+The fixed and residual planners have 160 runs per cell in the first four
+conditions of Table~\ref{tab:main} and 128 in the others (one standard error
+is at most 4 points), the explicit and true planners 64 (at most 6). One
+cell varies more between its five batches of 32 runs than that: gravity 7
+with neither level adapting, 31\% to 78\%. Pulls of 5 and 15~N are in Fig.~\ref{fig:bars} only.
 
 \begin{table}[t]
   \caption{Runs that land on all three boxes (\%). Bold: both levels adapt.}
@@ -308,18 +310,18 @@ points. Pulls of 5 and 15~N are in Fig.~\ref{fig:bars} only.
     \toprule
     Condition & Policy & Fixed & Explicit & Residual & True \\
     \midrule
-    Nominal & No history & 86 & 81 & 79 & 81 \\
-    & RMA & 89 & 84 & \textbf{78} & 91 \\
-    Gravity 7 & No history & 66 & 72 & 90 & 78 \\
-    & RMA & 64 & 78 & \textbf{84} & 84 \\
-    Gravity 12 & No history & 40 & 31 & 46 & 38 \\
-    & RMA & 75 & 86 & \textbf{82} & 88 \\
-    10 N sideways & No history & 14 & 14 & 76 & 69 \\
-    & RMA & 34 & 34 & \textbf{91} & 86 \\
-    Gravity 7, 10 N & No history & 2 & 3 & 75 & 77 \\
-    & RMA & 5 & 8 & \textbf{80} & 81 \\
-    Gravity 12, 10 N & No history & 8 & 5 & 42 & 39 \\
-    & RMA & 38 & 47 & \textbf{72} & 73 \\
+    Nominal & No history & 82 & 81 & 81 & 81 \\
+    & RMA & 85 & 84 & \textbf{82} & 91 \\
+    Gravity 7 & No history & 55 & 72 & 89 & 78 \\
+    & RMA & 65 & 78 & \textbf{83} & 84 \\
+    Gravity 12 & No history & 40 & 31 & 48 & 38 \\
+    & RMA & 71 & 86 & \textbf{84} & 88 \\
+    10 N sideways & No history & 10 & 14 & 78 & 69 \\
+    & RMA & 31 & 34 & \textbf{90} & 86 \\
+    Gravity 7, 10 N & No history & 2 & 3 & 70 & 77 \\
+    & RMA & 6 & 8 & \textbf{83} & 81 \\
+    Gravity 12, 10 N & No history & 9 & 5 & 41 & 39 \\
+    & RMA & 44 & 47 & \textbf{77} & 73 \\
     \bottomrule
   \end{tabular}
 \end{table}
@@ -336,42 +338,41 @@ points. Pulls of 5 and 15~N are in Fig.~\ref{fig:bars} only.
 
 \textbf{Each level alone fails a different condition}
 (Table~\ref{tab:main}, Fig.~\ref{fig:bars}). The adapting policy with a fixed
-planner fails under the pull (34\% at 10~N, none at 15~N), which its
+planner fails under the pull (31\% at 10~N, none at 15~N), which its
 training did not have. The adapting planner with the policy without history
-fails at gravity 12 (46\%). With both, every condition is at 72\% or more;
+fails at gravity 12 (48\%). With both, every condition is at 75\% or more;
 the worst condition is 0\% when neither adapts or the policy alone does and
-42\% for the planner alone. This answers question~3: the levels cover
+41\% for the planner alone. This answers question~3: the levels cover
 different changes.
 
 \textbf{With high gravity and the pull at once, both levels are needed.}
-Each level alone lands on all three boxes in about four runs in ten (38\%
-and 42\%), the two together in 72\%, level with a planner that is given the
+Each level alone lands on all three boxes in about four runs in ten (44\%
+and 41\%), the two together in 77\%, level with a planner that is given the
 true gravity and pull (73\%). The change has a part the policy was trained
 on and a part it was not, and each level takes its part. At gravity 7 with
-the pull the planner nearly does it alone (75\%, and 80\% with both).
+the pull the planner does most of it alone (70\%, and 83\% with both).
 
 \textbf{Under a pull nothing was trained on, the planner's residual adapts}
-(question~1), and the policy adds to it. Success goes from 14\% to 76\% with
-the residual, and to 91\% with the RMA policy under it: 15 points above the
-planner alone and 57 above the policy alone. The residual planner is level
+(question~1), and the policy adds to it. Success goes from 10\% to 78\% with
+the residual, and to 90\% with the RMA policy under it: 12 points above the
+planner alone and 59 above the policy alone. The residual planner is level
 with a planner whose copies are given the true pull (86\%). Explicit
-estimates cannot express a pull and do exactly as fixed physics does. As the
-pull grows from 5 to 15~N, a fixed planner goes from 59\% and 72\% with the
-two policies to nothing, while the residual planner alone ends at 59\% and
-both levels together stay between 78\% and 91\% (Fig.~\ref{fig:bars},
+estimates cannot express a pull and do as fixed physics does. As the
+pull grows from 5 to 15~N, a fixed planner goes from 61\% and 72\% with the
+two policies to nothing, while the residual planner alone ends at 56\% and
+both levels together stay between 75\% and 90\% (Fig.~\ref{fig:bars},
 right).
 
 \textbf{At high gravity the policy adapts by itself} (question~2), and the
-planner adds to it. The RMA policy reaches 75\% with a fixed planner against
-40\% without history, and 82\% with the residual. No planner helps the policy
+planner adds to it. The RMA policy reaches 71\% with a fixed planner against
+40\% without history, and 84\% with the residual. No planner helps the policy
 without history here, not even with the true gravity (38\%): what is lost is
 in how the policy jumps, not in what it is told to do.
 
 \textbf{Both levels together are not the best in every cell.} At gravity 7
-the planner alone is at 90\% against 84\% with both, within two standard
-errors. At nominal dynamics the residual costs about 10 points with either
-policy (89\% to 78\% with RMA): it fits a correction where nothing has
-changed.
+the planner alone is at 89\% against 83\% with both, within two standard
+errors. At nominal dynamics the residual costs little, if anything (85\% to
+82\% with RMA, within one standard error).
 
 \section{Conclusion}
 
@@ -381,7 +382,7 @@ fitted by least squares while the robot runs, adapts to a pull that no
 training included, and a policy with an RMA adaptation module adapts to high
 gravity, which its training covered. Each fails where the other adapts, and
 with both changes at once each alone reaches about 40\% and the two together
-72\%. The planner's level is what covers a change that training did not
+77\%. The planner's level is what covers a change that training did not
 anticipate; the policy's level is what makes the jump itself.
 
 \textbf{Limitations.} Everything is in simulation, and the residual is

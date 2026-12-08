@@ -1876,3 +1876,95 @@ So with the RMA policy's features, where the pull points down the slope, about o
 
 The recordings and frames are in the session's scratchpad only. The videos from MuJoCo's renderer in `logs/mppi/seq_tilt/` are superseded.
 
+
+### 6.26 The night of 2026-12-08: more seeds, and screens next to the main result
+
+**Status:** `measured` · 2026-12-08
+
+cpw gave the night of 2026-12-07 to experiments. All of it runs on the main course of 6.25 with the same options; nothing here is in the report yet. The scripts that ran it wrap `mppi.sim_mppi` without changing it and are kept next to the results, in `logs/mppi/tilt_seq/night_2026-12-08/` (not in the repository).
+
+**Two more seeds of the main table** (seeds 3 and 4, fixed and residual planner, all eight conditions; `logs/mppi/tilt_seq/main/`). The fixed and residual planners now have 160 runs per cell in the first four conditions and 128 in the others; the explicit and true-value planners keep their 64. These numbers replace 6.25's, and the report's (working tree, 2026-12-08):
+
+| Condition | Runs (fixed, residual) | Policy | Fixed | Explicit | Residual | True |
+|---|---|---|---|---|---|---|
+| Nominal | 160 | No history | 82 ± 3 | 81 ± 5 | 81 ± 3 | 81 ± 5 |
+| Nominal | 160 | RMA | 85 ± 3 | 84 ± 5 | 82 ± 3 | 91 ± 4 |
+| Gravity 7 | 160 | No history | 55 ± 4 | 72 ± 6 | 89 ± 2 | 78 ± 5 |
+| Gravity 7 | 160 | RMA | 65 ± 4 | 78 ± 5 | 83 ± 3 | 84 ± 5 |
+| Gravity 12 | 160 | No history | 40 ± 4 | 31 ± 6 | 48 ± 4 | 38 ± 6 |
+| Gravity 12 | 160 | RMA | 71 ± 4 | 86 ± 4 | 84 ± 3 | 88 ± 4 |
+| 10 N sideways | 160 | No history | 10 ± 2 | 14 ± 4 | 78 ± 3 | 69 ± 6 |
+| 10 N sideways | 160 | RMA | 31 ± 4 | 34 ± 6 | 90 ± 2 | 86 ± 4 |
+| 5 N sideways | 128 | No history | 61 ± 4 | 48 ± 6 | 79 ± 4 | 81 ± 5 |
+| 5 N sideways | 128 | RMA | 72 ± 4 | 83 ± 5 | 85 ± 3 | 88 ± 4 |
+| 15 N sideways | 128 | No history | 0 | 0 | 56 ± 4 | 69 ± 6 |
+| 15 N sideways | 128 | RMA | 0 | 0 | 75 ± 4 | 72 ± 6 |
+| Gravity 7 and 10 N sideways | 128 | No history | 2 ± 1 | 3 ± 2 | 70 ± 4 | 77 ± 5 |
+| Gravity 7 and 10 N sideways | 128 | RMA | 6 ± 2 | 8 ± 3 | 83 ± 3 | 81 ± 5 |
+| Gravity 12 and 10 N sideways | 128 | No history | 9 ± 2 | 5 ± 3 | 41 ± 4 | 39 ± 6 |
+| Gravity 12 and 10 N sideways | 128 | RMA | 44 ± 4 | 47 ± 6 | 77 ± 4 | 73 ± 6 |
+
+As neither / policy only / planner only / both: nominal 82 / 85 / 81 / 82, gravity 7 55 / 65 / 89 / 83, gravity 12 40 / 71 / 48 / 84, 10 N 10 / 31 / 78 / 90, 5 N 61 / 72 / 79 / 85, 15 N 0 / 0 / 56 / 75, gravity 7 with the pull 2 / 6 / 70 / 83, gravity 12 with the pull 9 / 44 / 41 / 77. The worst condition of each over the eight: 0, 0, 41, 75.
+
+- **The picture of 6.25 holds.** Each level alone fails a different condition (the policy alone the pull, 31% and 0% at 10 and 15 N; the planner alone gravity 12, 48%), gravity 12 with the pull needs both (44% and 41% alone, 77% together, 34 ± 6 points over the better one), and under the pull both is 12 ± 4 points over the planner alone.
+- **The residual's cost at nominal physics is gone.** 6.25 had about 10 points on 96 runs (89% to 78% with RMA, 11 ± 5). On 160 runs it is 85% to 82% with RMA (-2 ± 4) and 82% to 81% without history (-1 ± 4): the earlier gap was noise. The report's sentence is changed to say so.
+- **At gravity 7 the planner alone stays ahead of both:** 89% against 83%, 6 ± 4.
+- **Gravity 7 with the pull:** both is now clearly over the planner alone, 83% against 70% (12 ± 5); 6.25 had 80% against 75%.
+- **Are the seeds independent runs?** Yes, as far as the data show. A robot's index does not predict its outcome over the seeds (dispersion ratio 0.98 over all cells), and the rates of a cell's seeds spread as binomial draws would (chi-square 130 on 136 degrees of freedom over all cells). One cell is an exception: gravity 7, no history, fixed planner, 78, 44, 75, 31 and 47% in its five batches (chi-square 22 on 4, p = 0.0002), a standard error of 9 points between batches against the binomial 4. The 5 N cell of the same policy and planner is the next (72, 47, 47, 78%; p = 0.01). Not explained; the difference is in how many robots stop on the first box. The table's and the figure's error for that cell is too small, and the report says so.
+- Figures regenerated: `logs/mppi/tilt_seq_sweep.pdf` and the report's `tilt_seq.pdf`.
+
+**Videos** (Blender, as in 6.25; labels carry the pooled rates above, set by `restack.py` in the night's folder; unlabelled clips in `logs/mppi/blender/clips/`, recordings in `logs/mppi/blender/recordings/`):
+
+- `logs/mppi/blender/none_vs_ours_side10.mp4`, `none_vs_ours_side15.mp4`, `none_vs_ours_g12side10.mp4`: two rows for the slides, no adaptation against both levels (cpw, 2026-12-07), under 10 N, 15 N, and gravity 12 with 10 N.
+- `logs/mppi/blender/tilt_seq_g12side10_rows.mp4`: the four combinations at gravity 12 with the pull, the condition that needs both. `tilt_seq_side10_rows.mp4` has its labels updated.
+
+**Weak motors (screen).** cpw asked whether a motor fault is worth trying on this course. A motor's torque limit is scaled from the start of the run, at nominal physics, on the robots only: the rear right knee's (35.55 N·m) to 50%, 25% and 0%, and all twelve motors' to 70%. The fixed and the residual planner are not told, the residual's nominal twin stays healthy, and the planner told the true values has the weak motors in its copies. 32 runs per cell, one seed (`logs/mppi/tilt_seq/motor/`). Both policies were trained with every motor's torque limit at ×0.8 to ×1.1, and the RMA latent has it among its inputs; the residual's features saw no motor change.
+
+| Torque limit | Policy | Fixed | Residual | True |
+|---|---|---|---|---|
+| Rear right knee at 50% | No history | 72 ± 8 | 72 ± 8 | 84 ± 6 |
+| Rear right knee at 50% | RMA | 84 ± 6 | 88 ± 6 | 97 ± 3 |
+| Rear right knee at 25% | No history | 53 ± 9 | 44 ± 9 | 69 ± 8 |
+| Rear right knee at 25% | RMA | 75 ± 8 | 59 ± 9 | 84 ± 6 |
+| Rear right knee at 0% | No history | 0 | 0 | 0 |
+| Rear right knee at 0% | RMA | 0 | 0 | 12 ± 6 |
+| All twelve at 70% | No history | 56 ± 9 | 41 ± 9 | 47 ± 9 |
+| All twelve at 70% | RMA | 78 ± 7 | 72 ± 8 | 91 ± 5 |
+
+As neither / policy only / planner only / both: 72 / 84 / 72 / 88 with the knee at 50%, 53 / 75 / 44 / 59 at 25%, nothing at 0%, 56 / 78 / 41 / 72 with all motors at 70%. Healthy, from the table above: 82 / 85 / 81 / 82.
+
+- **Half of one knee's torque costs little,** although nearly every thigh and knee motor is at its torque limit at some point of every run (peak torque over limit 1.00 in every cell, the weak knee at its lowered limit). The failures are on the third box: the first two are landed on by 94 to 100%.
+- **The residual planner does not help, and tends to cost.** Over the knee at 50% and 25% and all motors at 70%, both policies (192 runs): 62% against 70% with the fixed planner (-7 ± 5). Its features were never trained on a motor change.
+- **The planner told the true limits does help:** 79%, 9 ± 4 points over the fixed one (13 ± 5 for the knee alone; with all motors weak only with the RMA policy, 91% against 78%). So the planner's level has room on a motor fault, and what is missing is in the learned features, not in the planner.
+- **The policy's level helps:** with the fixed planner 79% with RMA against 60% without history (19 ± 7), also outside the ×0.8 its latent was trained on.
+- **With a dead knee the residual planner does harm.** Fewer robots land on even the first box than with the fixed planner: 0% against 100% without history, 12% against 78% with RMA. A correction fitted far outside what the features were trained on misleads the planner.
+- One seed, and the fault is there from the start. Motor faults stay future work; the next step would be features trained with motor changes among their conditions.
+
+**A pull that starts in the middle of the course (screen).** The report's dynamics are constant within a run. Here the 10 N sideways pull starts when the robot begins the run-up on the first box it has landed on, so the first jump is undisturbed and the other two are pulled. No planner is told. 32 runs per cell, one seed, nominal physics (`logs/mppi/tilt_seq/midpull/`). The residual's fit accumulates over the run (forgetting 1.0, the main table's setting) or forgets with a factor of 0.96 per step, a memory of about 0.5 s (`--residual-forgetting 0.96`, the value of 6.21, not tuned here).
+
+| Pull | Planner | No history | RMA | Both policies |
+|---|---|---|---|---|
+| From the first box on | Fixed | 22 ± 7 | 78 ± 7 | 50 ± 6 |
+| From the first box on | Residual, no forgetting | 38 ± 9 | 72 ± 8 | 55 ± 6 |
+| From the first box on | Residual, forgetting 0.96 | 53 ± 9 | 84 ± 6 | 69 ± 6 |
+| Constant | Residual, forgetting 0.96 | 69 ± 8 | 75 ± 8 | 72 ± 6 |
+| Constant (main table) | Residual, no forgetting | 78 ± 3 | 90 ± 2 | 84 ± 2 |
+| Constant (main table) | Fixed | 10 ± 2 | 31 ± 4 | 21 ± 2 |
+
+- **The residual follows a change in mid-course only if its fit forgets.** Over both policies: 69% with forgetting against 50% fixed (19 ± 9 points) and 55% without forgetting (14 ± 9). Without forgetting the first run-up's data, which had no pull, hold the fit back.
+- **Forgetting costs when the change is constant:** 72% against 84% (-12 ± 6). So neither setting is right for both cases; a factor that adapts to the fit's error would be the next step. Single seed for the cells with forgetting.
+- **The RMA policy with the fixed planner takes the late pull far better than the constant one:** 78% against 31%. With the constant pull most runs are lost on the jump to the second box (54% land on it; 13% without history); when the pull starts after a clean first landing, 91% land on the second box. The policy without history does not (34%).
+
+**Lower friction (screen).** The main table is at friction 1.0, and 6.22 found the residual of no help on a slope at low friction. Foot friction 0.8 and 0.6 on this course, nominal gravity, 32 runs per cell, one seed (`logs/mppi/tilt_seq/friction/`); a foot holds on 20 degrees down to 0.36. Friction down to 0.35 is in the policies' training and down to 0.3 in the features', on level ground.
+
+| Friction | Neither | Policy only | Planner only | Both |
+|---|---|---|---|---|
+| 1.0 (table above) | 82 ± 3 | 85 ± 3 | 81 ± 3 | 82 ± 3 |
+| 0.8 | 84 ± 6 | 91 ± 5 | 91 ± 5 | 88 ± 6 |
+| 0.6 | 25 ± 8 | 66 ± 8 | 9 ± 5 | 75 ± 8 |
+
+- **Friction 0.8 costs nothing.**
+- **At 0.6 the policy's level carries the course:** 66% against 25% with the fixed planner (41 ± 11). The losses are on the third box; the second is still landed on by 84 to 94%.
+- **The residual planner helps only on top of the RMA policy** (75% against 66%, 9 ± 11) and costs with the policy without history (9% against 25%, -16 ± 9), as in 6.22. Both is still at 75%, 50 ± 11 points over neither.
+
+**What the night adds up to.** The main table holds on more runs, and the one cost it showed at nominal physics is gone. Outside it: a late pull is followed if the fit forgets, at a price when the change is constant; weak motors and friction 0.6 are handled by the policy's level, the residual planner adding nothing there (motors) or only with the RMA policy (friction), while a planner told the true motor limits does better. All the screens are one seed of 32 runs per cell.

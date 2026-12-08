@@ -24,6 +24,19 @@ Still to set: the deadline and checkpoint dates.
 
 ## Log
 
+### 2026-12-08
+
+- **A night of experiments on the tilted course** (cpw's request, `ideas.md` 6.26). Two more seeds of the main table: the fixed and residual planners now have 128 to 160 runs per cell. Neither / policy only / planner only / both: nominal 82 / 85 / 81 / 82, gravity 7 55 / 65 / 89 / 83, gravity 12 40 / 71 / 48 / 84, 10 N 10 / 31 / 78 / 90, 5 N 61 / 72 / 79 / 85, 15 N 0 / 0 / 56 / 75, gravity 7 with the pull 2 / 6 / 70 / 83, gravity 12 with the pull 9 / 44 / 41 / 77.
+- **The conclusions hold; one earlier finding does not.** The residual's cost of about 10 points at nominal physics was noise (85% to 82% on 160 runs). The worst condition with both levels is now 75% (15 N).
+- **One cell varies between seeds more than independent runs would:** gravity 7, no history, fixed planner, 31% to 78% over five batches of 32. Every other cell spreads as binomial draws do, and a robot's index does not predict its outcome.
+- **Report updated in the working tree** (not committed): the table, the figure and every number quoted from them, the run counts, the sentence on the residual's cost at nominal physics, and a sentence on the cell above. Four pages. `logs/report2_latex.zip` rebuilt.
+- **Screens, one seed of 32 runs per cell, not in the report:**
+  - *Weak motors* (rear right knee at 50%, 25%, 0%; all motors at 70%): the residual planner does not help (62% against 70% fixed over the cells that are not zero), a planner told the true limits does (79%), the RMA policy does (79% against 60%). A dead knee fails everything.
+  - *A pull that starts after the first landing:* followed by the residual only with forgetting (69% against 55% without and 50% fixed); forgetting costs 12 points when the pull is constant.
+  - *Friction:* 0.8 costs nothing; at 0.6 neither 25%, policy only 66%, planner only 9%, both 75%.
+- **Videos for the slides** (Blender, `logs/mppi/blender/`): no adaptation against both levels in two rows under 10 N, 15 N, and gravity 12 with 10 N (`none_vs_ours_*.mp4`); the four combinations at gravity 12 with 10 N (`tilt_seq_g12side10_rows.mp4`). All labels carry the final rates.
+- The wrappers and queue scripts of the night are in `logs/mppi/tilt_seq/night_2026-12-08/`; the weak motors and the late pull are not options of `mppi.sim_mppi` yet.
+
 ### 2026-12-06
 
 - **Tilt sweep repeated with the feet counted** (`ideas.md` 6.22, `logs/mppi/tilt_feet/`). Pooled with the first sweep (128 runs per cell, friction 0.3, explicit estimates; neither / policy only / planner only / both): 10 degrees 46 / 51 / 85 / 71%, 12.5 degrees 13 / 25 / 44 / 55%, 15 degrees 0 / 4 / 5 / 40%. With every foot required on the box (64 runs): 30 / 45 / 70 / 64%, 6 / 17 / 25 / 53%, 0 / 2 / 0 / 27%. Same order of the methods under either measure.
