@@ -24,6 +24,20 @@ Still to set: the deadline and checkpoint dates.
 
 ## Log
 
+### 2026-12-12
+
+- **The presentation was given on 2026-12-10.** cpw finished the second report outside this repository: that version has the authors, the AI and Society section and a paragraph on the course's lectures at the end of Related Work. `notes/report2/report.tex` is the version before those three additions; its results, figures, limitations and remaining work are the same.
+
+### 2026-12-10
+
+- **Training video of the final method's policy** (cpw's request; no video was recorded when it trained): `logs/mppi/training/rma_training_mujoco.mp4`, four rows, the RMA run's checkpoints after 0, 500, 1,000 and 10,000 iterations on one course of the training task (`ideas.md` 6.26, Videos). Untrained it stands still, at 500 it runs and stops before the gap, from 1,000 it jumps and lands. The same four runs rendered in Blender: `logs/mppi/training/rma_training_blender.mp4`.
+- **The training's 4,096 parallel robots in one video** (cpw's request): `logs/mppi/training/rma_training_parallel_mujoco.mp4`, the training task run as trained with the final checkpoint, every robot drawn on its own copy of its course, the camera pulling back from one robot to all of them (`ideas.md` 6.26, Videos). Also rendered in Blender: `rma_training_parallel_blender.mp4`. With every robot's velocity command as a green arrow: `rma_training_parallel_cmd_mujoco.mp4` and `rma_training_parallel_cmd_blender.mp4`.
+
+### 2026-12-09
+
+- **Questions after the presentation** (cpw takes them, two minutes): [presentation_qa.md](presentation_qa.md) has the eight most likely questions with spoken answers, shorter ones, and the numbers to have at hand.
+- **The 10 N video with the force drawn** (cpw's request): `logs/mppi/blender/none_vs_ours_side10_force.mp4`, the two rows of `none_vs_ours_side10.mp4` (no adaptation 10%, both levels 90%) with a red arrow on the robot for the pull and "10 N pull" beside it. New options of `mppi/blender_scene.py`: `--pull-arrow` now also works for videos, `--pull-label` (`ideas.md` 6.26, Videos).
+
 ### 2026-12-08
 
 - **A night of experiments on the tilted course** (cpw's request, `ideas.md` 6.26). Two more seeds of the main table: the fixed and residual planners now have 128 to 160 runs per cell. Neither / policy only / planner only / both: nominal 82 / 85 / 81 / 82, gravity 7 55 / 65 / 89 / 83, gravity 12 40 / 71 / 48 / 84, 10 N 10 / 31 / 78 / 90, 5 N 61 / 72 / 79 / 85, 15 N 0 / 0 / 56 / 75, gravity 7 with the pull 2 / 6 / 70 / 83, gravity 12 with the pull 9 / 44 / 41 / 77.
@@ -36,6 +50,7 @@ Still to set: the deadline and checkpoint dates.
   - *Friction:* 0.8 costs nothing; at 0.6 neither 25%, policy only 66%, planner only 9%, both 75%.
 - **Videos for the slides** (Blender, `logs/mppi/blender/`): no adaptation against both levels in two rows under 10 N, 15 N, and gravity 12 with 10 N (`none_vs_ours_*.mp4`); the four combinations at gravity 12 with 10 N (`tilt_seq_g12side10_rows.mp4`). All labels carry the final rates.
 - The wrappers and queue scripts of the night are in `logs/mppi/tilt_seq/night_2026-12-08/`; the weak motors and the late pull are not options of `mppi.sim_mppi` yet.
+- **A first figure for the report** (cpw's request): one jump under the 10 N pull in two rows, without adaptation (the plan reaches the next box, the robot is pulled off the tilted one) and with both levels (it lands), rendered in Blender with the pull drawn as arrows; top of the first page's right column. `mppi/blender_scene.py` got options for such a still. To stay at four pages the course's figure and the results' figure are one column wide now (`mppi.plot_tilt_seq --narrow`). `ideas.md` 6.26, last part.
 
 ### 2026-12-06
 

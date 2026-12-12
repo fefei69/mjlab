@@ -14,6 +14,10 @@ in white. One PNG per frame; encode them with ffmpeg.
 With `--ghosts` it renders one still instead (`still.png`): the robot at each of
 those frames, the path driven up to the last, from a camera that does not move,
 and prints where the robots and the boxes fall in the picture, for labels.
+`--still-plan` adds the plan that stood at one frame, for a close-up of one jump.
+
+`--pull-arrow` draws the run's external force as a red arrow on the robot, in
+the frames and in the still, and `--pull-label` writes its size beside it.
 """
 
 from __future__ import annotations
@@ -31,9 +35,12 @@ from mathutils import Matrix, Vector  # type: ignore
 WHITE = (0.80, 0.80, 0.82)
 ORANGE = (0.80, 0.16, 0.0)
 GREEN = (0.0, 0.45, 0.22)
+RED = (0.60, 0.0, 0.01)
 BOX = (0.07, 0.07, 0.08)
 FLOOR = (0.035, 0.035, 0.04)
 COST_BINS = 6  # Materials of the sampled rollouts, low cost first.
+PULL_GAP = 0.16  # From the trunk's middle to where the pull's arrow starts, m.
+LABEL_NEAR = 0.3  # From the camera to the pull's label, m: in front of the scene.
 
 
 def material(
@@ -53,6 +60,23 @@ def material(
   bsdf.inputs["Coat Weight"].default_value = coat
   bsdf.inputs["Emission Color"].default_value = (*color, 1.0)
   bsdf.inputs["Emission Strength"].default_value = emission
+  return mat
+
+
+def flat(name: str, color: tuple[float, float, float], strength: float | None = None):
+  """A material that the lights do not change: it emits `color` at `strength`,
+  or without a strength lets through that share of what is behind it."""
+  mat = bpy.data.materials.new(name)
+  mat.use_nodes = True
+  nodes = mat.node_tree.nodes
+  nodes.remove(nodes["Principled BSDF"])
+  if strength is None:
+    node = nodes.new("ShaderNodeBsdfTransparent")
+  else:
+    node = nodes.new("ShaderNodeEmission")
+    node.inputs["Strength"].default_value = strength
+  node.inputs["Color"].default_value = (*color, 1.0)
+  mat.node_tree.links.new(node.outputs[0], nodes["Material Output"].inputs["Surface"])
   return mat
 
 
@@ -108,6 +132,84 @@ def set_tubes(obj, lines, radii, slots=None) -> None:
     if slots is not None:
       spline.material_index = int(slots[i])
   curve.update_tag()
+
+
+def ball(name: str, pos, radius: float, mat):
+  bpy.ops.mesh.primitive_uv_sphere_add(radius=radius, location=Vector(pos))
+  obj = bpy.context.active_object
+  obj.name = name
+  obj.data.materials.append(mat)
+  for poly in obj.data.polygons:
+    poly.use_smooth = True
+  return obj
+
+
+def arrow(name: str, start, end, width: float, mat):
+  """A flat arrow from `start` to `end`, m, that lies level across its
+  direction, so that its outline shows which way it points in space."""
+  start, end = np.asarray(start, float), np.asarray(end, float)
+  length = float(np.linalg.norm(end - start))
+  along = (end - start) / length
+  up = np.array([0.0, 0.0, 1.0]) if abs(along[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+  across = np.cross(up, along)
+  across /= np.linalg.norm(across)
+  normal = np.cross(along, across)
+  head, half, thick = min(2.2 * width, 0.6 * length), 0.5 * width, 0.18 * width
+  outline = [
+    (0.0, -half),
+    (length - head, -half),
+    (length - head, -2.4 * half),
+    (length, 0.0),
+    (length - head, 2.4 * half),
+    (length - head, half),
+    (0.0, half),
+  ]
+  n = len(outline)
+  verts = [
+    (start + a * along + c * across + z * normal).tolist()
+    for z in (-0.5 * thick, 0.5 * thick)
+    for a, c in outline
+  ]
+  faces = [list(range(n))[::-1], list(range(n, 2 * n))]
+  faces += [[i, (i + 1) % n, n + (i + 1) % n, n + i] for i in range(n)]
+  mesh = bpy.data.meshes.new(name)
+  mesh.from_pydata(verts, [], faces)
+  mesh.materials.append(mat)
+  obj = bpy.data.objects.new(name, mesh)
+  add(obj)
+  return obj
+
+
+def billboard(name: str, text: str, size: float, align: str, mat, plate_mat):
+  """Flat text with letters `size` m high on a plate, which starts (`align`
+  LEFT) or ends (RIGHT) at its object's origin. Only the camera sees it: it
+  casts no shadow and is not mirrored in the floor."""
+  curve = bpy.data.curves.new(name, "FONT")
+  curve.body, curve.size = text, size
+  curve.align_x, curve.align_y = align, "CENTER"
+  curve.materials.append(mat)
+  obj = bpy.data.objects.new(name, curve)
+  add(obj)
+  bpy.context.view_layer.update()
+  corners = np.array([list(c) for c in obj.bound_box])
+  (x0, y0), (x1, y1) = (
+    corners[:, :2].min(0) - 0.3 * size,
+    corners[:, :2].max(0) + (0.3 * size),
+  )
+  mesh = bpy.data.meshes.new(f"{name}_plate")
+  behind = -0.2 * size
+  mesh.from_pydata(
+    [(x0, y0, behind), (x1, y0, behind), (x1, y1, behind), (x0, y1, behind)],
+    [],
+    [[0, 1, 2, 3]],
+  )
+  mesh.materials.append(plate_mat)
+  plate = bpy.data.objects.new(f"{name}_plate", mesh)
+  add(plate)
+  plate.parent = obj
+  for part in (obj, plate):
+    part.visible_shadow = part.visible_glossy = part.visible_diffuse = False
+  return obj
 
 
 def smooth(x: np.ndarray, sigma: float) -> np.ndarray:
@@ -204,6 +306,13 @@ def main() -> None:
   )
   p.add_argument("--goal-margin", type=float, default=0.4)
   p.add_argument(
+    "--goal-box",
+    type=int,
+    default=None,
+    help="With --landing-length, draw the goal on this box only, counted along"
+    " the course from the run-up box, 0; every landing box.",
+  )
+  p.add_argument(
     "--ghosts",
     type=int,
     nargs="+",
@@ -218,6 +327,39 @@ def main() -> None:
     help="The still's camera: along the course from the start, across, up.",
   )
   p.add_argument("--still-target", type=float, nargs=3, default=(9.6, 0.3, 0.1))
+  p.add_argument(
+    "--still-from", type=int, default=0, help="The still's driven path starts here."
+  )
+  p.add_argument(
+    "--still-plan",
+    type=int,
+    default=None,
+    help="Draw in the still the plan that stood at this frame: the trunk's path.",
+  )
+  p.add_argument(
+    "--pull-arrow",
+    type=float,
+    default=0.0,
+    help="Draw the run's pull on the robot, an arrow this long, m.",
+  )
+  p.add_argument(
+    "--pull-label",
+    action="store_true",
+    help="In the frames, write the pull's size beside its arrow.",
+  )
+  p.add_argument(
+    "--still-radii",
+    type=float,
+    nargs=2,
+    default=(7.0, 6.0),
+    help="Of the plan and of the driven path in the still, mm.",
+  )
+  p.add_argument(
+    "--spot-side",
+    type=float,
+    default=-1.2,
+    help="The still's spots stand this far across the course from the robots, m.",
+  )
   args = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
 
   d = np.load(args.data)
@@ -251,7 +393,8 @@ def main() -> None:
     # On each landing box's own top, tilted with it.
     m = args.goal_margin
     frames_of_goal = []
-    for pos, rot, half in raised[1:]:
+    landing = raised[1:] if args.goal_box is None else [raised[args.goal_box]]
+    for pos, rot, half in landing:
       x0, x1 = -half[0] + m, -half[0] + args.landing_length - m
       y0, y1 = -half[1] + m, half[1] - m
       z = half[2] + 0.004
@@ -309,6 +452,11 @@ def main() -> None:
   scene.camera = camera
 
   trunk = d["trunk"]
+  # The run's pull, as its size and its direction.
+  pull = np.asarray(d["meta_pull"], float) if args.pull_arrow > 0 else np.zeros(3)
+  newtons = float(np.linalg.norm(pull))
+  pull = pull / max(newtons, 1e-9)
+  force_mat = material("force", RED, 0.4, emission=0.6)
   if args.ghosts:
     # One still: the robot at every one of these frames, a spot over each.
     origin = np.asarray(d["origin"], float)
@@ -323,13 +471,28 @@ def main() -> None:
       light = bpy.data.objects.new(f"spot{f}", spot_data)
       add(light)
       x = float(trunk[f, 0])
-      look_at(light, (x + 0.6, origin[1] - 1.2, top + 5.0), (x + 0.9, origin[1], top))
+      side = origin[1] + args.spot_side
+      look_at(light, (x + 0.6, side, top + 5.0), (x + 0.9, origin[1], top))
     for obj in (*parts, spot):
       obj.hide_render = True
-    set_tubes(trail, [trunk[: max(args.ghosts) + 1]], [6.0])
+    plan_radius, driven_radius = args.still_radii
+    driven = trunk[args.still_from : max(args.ghosts) + 1]
+    set_tubes(trail, [driven], [driven_radius])
+    points = {f"robot at frame {f}": trunk[f] for f in args.ghosts}
+    if args.still_plan is not None:
+      path = d["plan_path"][int(d["plan"][args.still_plan])]
+      set_tubes(plan, [path], [plan_radius])
+      ball("plan_end", path[-1].tolist(), 0.003 * plan_radius, plan_mat)
+      points["plan, its end"] = path[-1]
+      points["plan, its middle"] = path[len(path) // 2]
+    if args.pull_arrow > 0:
+      for f in args.ghosts:
+        start = trunk[f] + PULL_GAP * pull
+        end = start + args.pull_arrow * pull
+        arrow(f"pull{f}", start, end, args.pull_arrow / 6, force_mat)
+        points[f"pull at frame {f}, its tip"] = end
     look_at(camera, origin + args.still_eye, origin + args.still_target)
     bpy.context.view_layer.update()
-    points = {f"robot at frame {f}": trunk[f] for f in args.ghosts}
     for i, (pos, rot, half) in enumerate(raised):
       points[f"box {i}, middle of its top"] = pos + rot @ [0, 0, half[2]]
       points[f"box {i}, near end of its top"] = pos + rot @ [-half[0], 0, half[2]]
@@ -344,6 +507,24 @@ def main() -> None:
   frames = args.frames or range(0, len(trunk), args.every)
   args.out.mkdir(parents=True, exist_ok=True)
   shown_plan = None
+  # The pull's arrow is built at the origin and moved with the trunk; its label
+  # goes past the arrow's tip in the picture, and the camera does not turn.
+  reach = args.pull_arrow * pull
+  view = Vector(args.target) - Vector(args.eye)
+  right = np.array(view.cross(Vector((0, 0, 1))).normalized())
+  side = 1.0 if right @ pull >= 0 else -1.0
+  pulled = label = None
+  if args.pull_arrow > 0:
+    pulled = arrow("pull", (0, 0, 0), reach, args.pull_arrow / 6, force_mat)
+    if args.pull_label:
+      label = billboard(
+        "label",
+        f"{newtons:g} N pull",
+        0.3 * args.pull_arrow,
+        "LEFT" if side > 0 else "RIGHT",
+        flat("label", (1.0, 1.0, 1.0), 2.5),
+        flat("plate", (0.25, 0.25, 0.25)),
+      )
   for f in frames:
     for obj, pos, mat3 in zip(parts, d["geom_pos"][f], d["geom_mat"][f], strict=True):
       obj.matrix_world = (
@@ -375,9 +556,24 @@ def main() -> None:
     set_tubes(trail, [trunk[: f + 1]], [4.0])
 
     x = float(along[f])
-    eye = (x + args.eye[0], args.eye[1], top + args.eye[2])
-    look_at(camera, eye, (x + args.target[0], args.target[1], top + args.target[2]))
+    eye = np.array((x + args.eye[0], args.eye[1], top + args.eye[2]))
+    look_at(
+      camera,
+      eye.tolist(),
+      (x + args.target[0], args.target[1], top + args.target[2]),
+    )
     look_at(spot, (x + 0.6, -1.2, top + 5.0), (x + 0.9, 0.2, top))
+    if pulled is not None:
+      start = trunk[f] + PULL_GAP * pull
+      pulled.location = start.tolist()
+      if label is not None:
+        # At the size it would have past the arrow's tip, but close to the
+        # camera, so that nothing comes in front of it.
+        ray = start + reach + side * 0.3 * args.pull_arrow * right - eye
+        ratio = LABEL_NEAR / float(np.linalg.norm(ray))
+        label.location = (eye + ratio * ray).tolist()
+        label.scale = (ratio, ratio, ratio)
+        label.rotation_euler = camera.rotation_euler
     scene.render.filepath = str(args.out / f"{f:04d}.png")
     bpy.ops.render.render(write_still=True)
 

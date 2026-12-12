@@ -1,0 +1,48 @@
+% The second report's first figure: one jump under a sideways pull, without
+% adaptation (top) and with the planner and the policy adapting (bottom).
+%
+% The picture only, as wide as a column: \input{teaser_figure}.
+% teaser_none.jpg and teaser_ours.jpg are two recorded runs rendered in
+% Blender, the second jump of the course of Section V under the 10 N pull:
+%
+%   uv run python -m mppi.sim_mppi ... --pull 0 -10 0 --export run.npz
+%     (policy without history and fixed planner; RMA policy and residual
+%     planner)
+%   blender -b --factory-startup -P mppi/blender_scene.py -- --data run.npz
+%     --out . --ghosts 165 210 262 --still-from 165 --still-plan 165
+%     --pull-arrow 0.45 --still-radii 17 10 --landing-length 1.0
+%     --goal-margin 0.4 --goal-box 2 --res 2000 780 --samples 256 --sun 0.6
+%     --spot 1800 --lens 43 --still-eye 4.9 -3.9 3.3
+%     --still-target 8.4 0.0 0.0
+%   (the adapting run: --ghosts 210 258 292 --still-from 210 --still-plan 210)
+%
+% The first robot of each row is where the plan drawn was made: both are 0.66 m
+% onto the box. The script prints where the robots, the plan and the arrows
+% fall in the picture; the coordinates below are fractions of one image from
+% its lower left corner.
+\begin{tikzpicture}[
+    x=\columnwidth, y=0.39\columnwidth,
+    lab/.style={font=\scriptsize, inner sep=1.2pt, align=left, text=white},
+    tag/.style={lab, fill=black, fill opacity=0.55, text opacity=1,
+      rounded corners=1pt},
+    lead/.style={draw=white!80!black, line width=0.35pt},
+  ]
+  \node[anchor=south west, inner sep=0] at (0, 0)
+    {\includegraphics[width=\columnwidth]{teaser_ours.jpg}};
+  \node[anchor=south west, inner sep=0] at (0, 1.016)
+    {\includegraphics[width=\columnwidth]{teaser_none.jpg}};
+  % Without adaptation.
+  \begin{scope}[shift={(0, 1.016)}]
+    \node[tag, anchor=north west] at (0.012, 0.972)
+      {\textbf{No adaptation}\\pulled off the box};
+    \node[tag] (plan) at (0.385, 0.85) {plan};
+    \draw[lead] (plan.east) -- (0.487, 0.725);
+    \node[tag] (driven) at (0.525, 0.07) {path driven};
+    \draw[lead] (driven.north) -- (0.497, 0.43);
+    \node[tag] (pull) at (0.855, 0.13) {10 N pull,\\sideways};
+    \draw[lead] (pull.west) -- (0.676, 0.285);
+  \end{scope}
+  % With both levels adapting.
+  \node[tag, anchor=north west] at (0.012, 0.972)
+    {\textbf{Ours:} planner and policy adapt\\lands on the next box};
+\end{tikzpicture}%

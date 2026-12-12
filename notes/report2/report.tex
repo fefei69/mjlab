@@ -3,7 +3,10 @@
 %
 %   tectonic report.tex        (or pdflatex + bibtex + pdflatex twice)
 %
-% The references are in ../references.bib; the figure is system_figure.tex.
+% The references are in ../references.bib. The figures are teaser_figure.tex
+% (with teaser_none.jpg and teaser_ours.jpg), scene_seq_figure.tex (with
+% scene_seq_blender.jpg), system_figure.tex and tilt_seq.pdf; pack.sh puts
+% everything into one folder and zips it.
 \documentclass[conference]{IEEEtran}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
@@ -50,6 +53,19 @@ eight conditions the worst is 0\% when neither level adapts or the policy
 alone does, 41\% for the planner alone, and 75\% with both.
 \end{abstract}
 
+% Fig. 1 goes to the top of the first page's second column, since
+% \suppressfloats keeps it out of the first.
+\begin{figure}[t]
+  \centering
+  \input{teaser_figure}
+  \caption{One jump of the course under a sideways pull that the controller
+    is not told about. Top: without adaptation the plan, made at the first
+    instant shown, reaches the next box, but the pull drags the robot off
+    the tilted box. Bottom: with the planner and the policy adapting, the
+    plan allows for the pull and the robot lands on the next box.}
+  \label{fig:teaser}
+\end{figure}
+
 \section{Introduction}
 
 Robots are designed and trained under nominal dynamics, then deployed where
@@ -58,18 +74,16 @@ slippery floor, a heavier body, a steady push, a weakened motor. Retraining
 for each case is not possible on the spot, and a list of cases prepared in
 advance is never complete. The goal of this project is a controller that
 adapts within seconds to a change in dynamics \emph{whose kind it is not
-told}.
+told} (Fig.~\ref{fig:teaser}).
 
-\begin{figure*}[t]
+\begin{figure}[t]
   \centering
-  \resizebox{0.74\textwidth}{!}{\input{scene_seq_figure}}
-  \caption{The task, as one simulated run with the robot shown at five
-    instants. The robot runs up and jumps onto three boxes in a row without
-    stopping; each box is rolled 20$^\circ$ sideways, the second the other
-    way. Gravity or an external force differ from what the controller
-    assumes, and it is not told which.}
+  \input{scene_seq_figure}
+  \caption{The course, as one simulated run with the robot shown at five
+    instants: three boxes jumped in a row without stopping, each 2.5~m long
+    and rolled 20$^\circ$ sideways, the second the other way.}
   \label{fig:scene}
-\end{figure*}
+\end{figure}
 
 We test on a task that leaves little room to adapt
 (Fig.~\ref{fig:scene}): a Unitree Go1 quadruped runs up, jumps a 0.5~m gap
@@ -326,15 +340,15 @@ with neither level adapting, 31\% to 78\%. Pulls of 5 and 15~N are in Fig.~\ref{
   \end{tabular}
 \end{table}
 
-\begin{figure*}[t]
+\begin{figure}[t]
   \centering
-  \includegraphics[width=0.6\textwidth]{tilt_seq.pdf}
+  \includegraphics[width=\columnwidth]{tilt_seq.pdf}
   \caption{Runs that land on all three boxes, by which level adapts: the
     planner with the residual, the policy with RMA. Left: five conditions.
     Right: against the size of the sideways pull. Bars and bands are one
     standard error.}
   \label{fig:bars}
-\end{figure*}
+\end{figure}
 
 \textbf{Each level alone fails a different condition}
 (Table~\ref{tab:main}, Fig.~\ref{fig:bars}). The adapting policy with a fixed

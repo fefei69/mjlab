@@ -6,7 +6,8 @@ Reads the evaluations of `mppi.sim_mppi --next-pad ...` saved as
 if the robot landed on every box. Prints every cell, and draws one bar per
 combination of the two levels (neither adapts, the policy only, the planner
 only, both) for each condition, and with `--sweep` the same four against a
-swept value, as lines.
+swept value, as lines. `--narrow` lays the figure out for one column of a
+two-column page.
 
   uv run python -m mppi.plot_tilt_seq logs/mppi/tilt_seq logs/mppi/tilt_seq/main \\
     --conditions nominal g7 g12 side10 --out logs/mppi/tilt_seq.pdf
@@ -45,6 +46,15 @@ NAMES = {
   "side15": "15 N\nsideways",
   "g7side10": "Gravity 7\n+ 10 N",
   "g12side10": "Gravity 12\n+ 10 N",
+}
+# The same on two lines, for groups that stand close together.
+NARROW_NAMES = {
+  **NAMES,
+  "g7": "Gravity\n7",
+  "g12": "Gravity\n12",
+  "side5": "5 N\npull",
+  "side10": "10 N\npull",
+  "side15": "15 N\npull",
 }
 Runs = dict[tuple[str, str, str], np.ndarray]
 
@@ -86,8 +96,16 @@ def table(runs: Runs, conditions: list[str]) -> None:
       print(f"  {condition:10s} {policy:3s}  " + "   ".join(cells))
 
 
-def bars(ax: Axes, runs: Runs, conditions: list[str], planner: str) -> None:
-  """Four bars per condition: the combinations of the two levels."""
+def bars(
+  ax: Axes,
+  runs: Runs,
+  conditions: list[str],
+  planner: str,
+  names: dict[str, str] = NAMES,
+  text: float = 1.0,
+) -> None:
+  """Four bars per condition: the combinations of the two levels. `text`
+  scales the labels' size."""
   width = 0.19
   for i, (label, policy, adapts, color, _, _) in enumerate(METHODS):
     mode = planner if adapts else "nominal"
@@ -101,16 +119,33 @@ def bars(ax: Axes, runs: Runs, conditions: list[str], planner: str) -> None:
       ax.errorbar(x, p, yerr=se, color=INK_2, lw=0.7, capsize=1.5, zorder=4)
       if label == "Both":
         ax.text(
-          x, p + se + 2, f"{p:.0f}", ha="center", va="bottom", fontsize=7, color=INK
+          x,
+          p + se + 2,
+          f"{p:.0f}",
+          ha="center",
+          va="bottom",
+          fontsize=7 * text,
+          color=INK,
         )
   ax.set_xticks(range(len(conditions)))
-  ax.set_xticklabels([NAMES.get(c, c) for c in conditions], fontsize=7.5, color=INK_2)
+  ax.set_xticklabels(
+    [names.get(c, c) for c in conditions],
+    fontsize=7.5 * text if names is NAMES else 6.8 * text,
+    color=INK_2,
+  )
   ax.set_xlim(-0.55, len(conditions) - 0.45)
   ax.grid(axis="x", visible=False)
 
 
-def lines(ax: Axes, runs: Runs, sweep: list[tuple[float, str]], planner: str) -> None:
-  """The four combinations against a swept value, as in `plot_change_distance`."""
+def lines(
+  ax: Axes,
+  runs: Runs,
+  sweep: list[tuple[float, str]],
+  planner: str,
+  marks: float = 1.0,
+) -> None:
+  """The four combinations against a swept value, as in `plot_change_distance`.
+  `marks` scales the lines and their markers."""
   for label, policy, adapts, color, marker, dashes in METHODS:
     mode = planner if adapts else "nominal"
     points = [(x, runs[c, policy, mode]) for x, c in sweep if (c, policy, mode) in runs]
@@ -124,12 +159,12 @@ def lines(ax: Axes, runs: Runs, sweep: list[tuple[float, str]], planner: str) ->
       xs,
       p,
       color=color,
-      lw=1.6,
+      lw=1.6 * marks,
       ls=dashes,
       marker=marker,
-      ms=5.5,
+      ms=5.5 * marks,
       mec=SURFACE,
-      mew=0.9,
+      mew=0.9 * marks,
       label=label,
       clip_on=False,
       zorder=3,
@@ -163,6 +198,12 @@ def main() -> None:
     default=None,
     help="Width and height, inches; smaller makes the text larger in print.",
   )
+  p.add_argument(
+    "--narrow",
+    action="store_true",
+    help="For one column of a two-column page: 3.5 in wide unless --size says"
+    " otherwise, the conditions' names on two lines, smaller text.",
+  )
   p.add_argument("--out", type=Path, default=Path("logs/mppi/tilt_seq.pdf"))
   args = p.parse_args()
 
@@ -171,39 +212,46 @@ def main() -> None:
   table(runs, [*args.conditions, *(c for c in everything if c not in args.conditions)])
   sweep = [(float(v), c) for v, c in (s.split(":") for s in args.sweep or [])]
   panels = 2 if sweep else 1
+  wide = 3.5 + 2.3 * (panels - 1) + 0.45 * max(len(args.conditions) - 4, 0)
+  text = 0.87 if args.narrow else 1.0
   fig, axes = plt.subplots(
     1,
     panels,
-    figsize=args.size
-    or (3.5 + 2.3 * (panels - 1) + 0.45 * max(len(args.conditions) - 4, 0), 2.7),
+    figsize=args.size or ((3.5, 1.75) if args.narrow else (wide, 2.7)),
     sharey=True,
     squeeze=False,
     facecolor=SURFACE,
-    width_ratios=[max(len(args.conditions), 3), 2.6][:panels],
+    width_ratios=[max(len(args.conditions), 3), 2.0 if args.narrow else 2.6][:panels],
   )
   for ax in axes[0]:
     style(ax)
+    ax.tick_params(labelsize=8 * text)
     ax.set_ylim(0, 108)
     ax.set_yticks([0, 25, 50, 75, 100])
-  bars(axes[0, 0], runs, args.conditions, args.planner)
-  axes[0, 0].set_ylabel("Landed on every box, %", fontsize=8, color=INK_2)
+  names = NARROW_NAMES if args.narrow else NAMES
+  bars(axes[0, 0], runs, args.conditions, args.planner, names, text)
+  axes[0, 0].set_ylabel("Landed on every box, %", fontsize=8 * text, color=INK_2)
   if sweep:
-    lines(axes[0, 1], runs, sweep, args.planner)
-    axes[0, 1].set_xlabel(args.sweep_label, fontsize=8, color=INK_2)
+    lines(axes[0, 1], runs, sweep, args.planner, marks=0.8 if args.narrow else 1.0)
+    axes[0, 1].set_xlabel(args.sweep_label, fontsize=8 * text, color=INK_2)
   handles, labels = axes[0, 0].get_legend_handles_labels()
   fig.legend(
     handles,
     labels,
     loc="upper center",
     ncol=4 if panels == 2 else 2,
-    fontsize=7.5,
+    fontsize=7.5 * text,
     frameon=False,
     labelcolor=INK_2,
-    handlelength=1.2,
-    columnspacing=1.2,
+    handlelength=1.0 if args.narrow else 1.2,
+    handletextpad=0.5 if args.narrow else 0.8,
+    columnspacing=0.9 if args.narrow else 1.2,
   )
   rows = 1 if panels == 2 else 2
-  fig.tight_layout(rect=(0, 0, 1, 0.98 - 0.07 * rows), w_pad=1.0)
+  if args.narrow:
+    fig.tight_layout(rect=(0, 0, 1, 0.98 - 0.10 * rows), w_pad=0.6, pad=0.4)
+  else:
+    fig.tight_layout(rect=(0, 0, 1, 0.98 - 0.07 * rows), w_pad=1.0)
   args.out.parent.mkdir(parents=True, exist_ok=True)
   fig.savefig(args.out)
   fig.savefig(args.out.with_suffix(".png"), dpi=220)
